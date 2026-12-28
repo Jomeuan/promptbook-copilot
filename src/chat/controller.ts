@@ -74,6 +74,8 @@ export class ChatController implements vscode.Disposable {
     private readonly supervisor: CoreSupervisor,
     private readonly log: vscode.LogOutputChannel,
     private readonly uiState: () => UiState,
+    /** 内核启动失败时的回调（给「缺 Python 依赖 → 安装依赖」提供入口）。 */
+    private readonly onKernelStartupError?: (error: unknown) => void,
   ) {
     this.createSession(randomUUID(), { activate: true, loaded: true });
     this.notificationSub = supervisor.onNotification.event(({ method, params }) => {
@@ -477,6 +479,7 @@ export class ChatController implements vscode.Disposable {
       peer = await this.supervisor.ensure();
     } catch (error) {
       this.failRun(run, `内核未启动：${error instanceof Error ? error.message : String(error)}`);
+      this.onKernelStartupError?.(error);
       return;
     }
 

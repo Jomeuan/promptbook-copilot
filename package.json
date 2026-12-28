@@ -82,6 +82,11 @@
         "category": "Promptbook Copilot"
       },
       {
+        "command": "promptbookCopilot.installDeps",
+        "title": "安装 Python 依赖",
+        "category": "Promptbook Copilot"
+      },
+      {
         "command": "promptbookCopilot.cancelRun",
         "title": "终止本轮与后台任务",
         "category": "Promptbook Copilot"
@@ -93,7 +98,7 @@
         "promptbookCopilot.python.path": {
           "type": "string",
           "default": "",
-          "description": "手动指定 Python 解释器（留空则依次尝试：工作区 .venv → PATH 的 python3；每个候选都会先校验能否 import promptbook_copilot）",
+          "description": "手动指定 Python 解释器（留空则依次尝试：工作区 .venv → PATH 的 python3）。每个候选都会先跑 `import promptbook_copilot.__main__` 预检；缺第三方依赖时可用命令「Promptbook Copilot: 安装 Python 依赖」自动安装",
           "scope": "machine-overridable"
         },
         "promptbookCopilot.baseUrl": {
@@ -249,7 +254,7 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run build",
     "test:core": ".venv/bin/python -m pytest -q",
-    "test:host": "node --import tsx --test src/rpc/outputEncoding.test.ts",
+    "test:host": "node --import tsx --test src/rpc/outputEncoding.test.ts src/runtime/deps.test.ts src/runtime/probeCode.test.ts",
     "e2e": ".venv/bin/python scripts/e2e.py",
     "dev:mcp": "tsx tools/dev-mcp/src/index.ts"
   },

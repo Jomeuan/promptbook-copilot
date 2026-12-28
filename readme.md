@@ -110,7 +110,7 @@ promptbook-copilot/
 │   │   ├── peer.ts            # JSON-RPC 帧编解码（双向）
 │   │   ├── hostTools.ts       # apply_edit / changed-files / terminal / diagnostics / selection
 │   │   └── supervisor.ts      # core 进程生命周期、自动重启、P3 socket 版
-│   └── runtime/python.ts      # 解释器解析 + uv bootstrap
+│   └── runtime/               # 解释器解析（python.ts）+ 预检分类（probeCode.ts）+ 依赖安装（deps.ts）
 ├── core/                      # ── Python agent 内核 ──
 │   ├── pyproject.toml
 │   ├── src/promptbook_copilot/
@@ -137,17 +137,24 @@ promptbook-copilot/
 
 ### 4. Python 运行时怎么来
 
-远端用户可能什么都没装，所以启动要分级降级，每一步都写进 `OutputChannel` 让失败可见：
+**不打包 Python 本体，也不读 `ms-python.python` 选中的解释器**（按设计只认自己的设置）。
+候选解释器按优先级依次尝试（`src/runtime/python.ts` 的 `pythonCandidates`）：
 
 | 优先级 | 来源 | 说明 |
 |---|---|---|
 | 1 | 设置项 `promptbookCopilot.python.path` | 手动指定，最高优先 |
-| 2 | `ms-python.python` 扩展的**远端**活动解释器 | `getExtension('ms-python.python').exports.environments.getActiveEnvironmentPath(uri)` + `resolveEnvironment`。⚠️ 这套 API 非正式稳定接口，必须 try/catch + 版本探测，失败就走下一档 |
-| 3 | `${workspaceFolder}/.venv/bin/python` | 常见约定 |
-| 4 | `uv`（`uv sync --frozen` 到 `<globalStorage>/runtime/<lockhash>/`） | **推荐默认路径**：锁文件 hash 变了自动重建，比 pip 快一个数量级 |
-| 5 | `python3` + `pip install -r` | 兜底，慢且容易坏，要明确提示 |
+| 2 | `${workspaceFolder}/.venv/bin/python` | 常见约定 |
+| 3 | PATH 里的 `python3` / `python` | 兜底 |
 
-依赖不要指望用户手动装。**VSIX 里带 `core/` 源码 + 锁文件，首次启动自动建运行时**，进度条 + 失败原因都要给。纯 Python 依赖（pydantic / openai / langchain / langgraph / mcp）在这套方案里能覆盖，暂时不需要 PyInstaller；真要做零依赖，再按平台出 `--target` 版 VSIX（Linux x64/arm64 各一份）。
+每个候选先跑一次预检（`src/runtime/probeCode.ts`）：`python -c "import promptbook_copilot.__main__; print(...)"`。
+只 `import promptbook_copilot` 不够——`__init__.py` 只有 `__version__`，缺第三方依赖也能过，要等真正启动
+内核才 `ModuleNotFoundError`。预检把失败归类为 `missing-core`（PYTHONPATH 没带对）/
+`missing-dependency`（缺第三方依赖，可自动装）/ `failed`。
+
+**依赖不用手动装**：`missing-dependency` 时扩展弹「安装依赖」（命令 `promptbookCopilot.installDeps`），
+用该解释器自己的 `python -m pip install <extensionPath>/core` 把 VSIX 自带的 `core/` 装进它的环境
+（PEP 668 的 externally-managed-environment 会自动加 `--break-system-packages` 重试），装完自动重启内核。
+配好 `promptbookCopilot.python.path` + API key，装完扩展就能直接用。
 
 ---
 
@@ -296,7 +303,7 @@ P0 的顺序不要改：**先证明 Python 进程 + 编辑 + 终端三条链路�
 
 | 风险 | 影响 | 对策 |
 |---|---|---|
-| `ms-python.python` 的 exports API 非正式稳定 | 解释器解析可能随版本失效 | 多档降级 + 版本探测 + 手动指定设置项 |
+| 只认 `promptbookCopilot.python.path`（按设计不读 `ms-python.python`） | 用户要自己填一次解释器路径 | 候选自动回退（设置 → 工作区 .venv → PATH）+ 缺依赖一键安装 |
 | 远端出网/代理（`ALL_PROXY`/socks 那类问题） | 核心完全不可用 | 显式代理设置项 + 启动自检（发一次最小请求）+ 明确的错误文案 |
 | 上下文膨胀 | 长任务中期就不可用 | `usage` 落库、历史摘要、工具输出截断、repo map 按需展开 |
 | 扩展无 LSP 直通 | 无法做"精确跳转/引用" | 只用 `vscode.executeDefinitionProvider` 这类命令；不要把语义分析设计成核心依赖 |
@@ -436,7 +443,7 @@ npm run build          # 或按 F5
 6. 命令面板 → **`Promptbook Copilot: 打开 requests.jsonl`**：看原始记录（含完整 tools schema，可 `jq`）
 7. 日志在工作区 `.agents/logs/promptbook/<conversationId>/`：`meta.json` / `events.jsonl` / `requests.jsonl` / `journey.jsonl` / `context.jsonl` / `transcript.md`
 
-解释器按以下顺序选：`promptbookCopilot.python.path` → 工作区 `.venv` → PATH 的 `python3`；每个候选都会先跑一次 `python -c "import promptbook_copilot"` 预检，全失败时聊天里会直接给出每个候选的失败原因。打开没有自带 `.venv` 的子目录（例如 `test-workspace/`）时，在该目录的 `.vscode/settings.json` 里用 `promptbookCopilot.python.path` 指回仓库解释器。
+解释器按以下顺序选：`promptbookCopilot.python.path` → 工作区 `.venv` → PATH 的 `python3`；每个候选都会先跑一次 `python -c "import promptbook_copilot.__main__"` 预检，全失败时聊天里会直接给出每个候选的失败原因。预检若是 `missing-dependency`（缺第三方依赖），命令「Promptbook Copilot: 安装 Python 依赖」会用该解释器的 pip 把扩展自带的 `core/` 装好并自动重启内核。打开没有自带 `.venv` 的子目录（例如 `test-workspace/`）时，在该目录的 `.vscode/settings.json` 里用 `promptbookCopilot.python.path` 指回仓库解释器。
 
 不开 VS Code 也能验证内核（模拟扩展侧的宿主回调）：
 

@@ -6,6 +6,8 @@ import { ChatViewProvider } from "./chat/view";
 import { disposeSessionTerminal, registerHostTools } from "./rpc/hostTools";
 import type { RpcPeer } from "./rpc/peer";
 import { CoreSupervisor } from "./rpc/supervisor";
+import { installCoreDependencies } from "./runtime/deps";
+import { pythonCandidates, resolveCoreDir } from "./runtime/python";
 
 const SECRET_KEY = "promptbookCopilot.apiKey";
 
@@ -42,7 +44,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     };
   };
 
-  const controller = new ChatController(supervisor, log, uiState);
+  // 内核启动失败若是「解释器缺第三方依赖」，给一个可点的「安装依赖」入口。
+  const installDepsCommand = "promptbookCopilot.installDeps";
+  let lastInstallOffer = "";
+  const offerDependencyInstall = (error: unknown): boolean => {
+    const target = supervisor.installTarget;
+    if (!target) return false;
+    const detail = error instanceof Error ? error.message : String(error);
+    if (detail === lastInstallOffer) return true; // 同一个失败不反复弹
+    lastInstallOffer = detail;
+    const message =
+      `内核未启动：Python 解释器 ${target.python}（${target.source}）缺依赖` +
+      `${target.module ? `（${target.module}）` : ""}。`;
+    void vscode.window.showErrorMessage(message, "安装依赖").then((choice) => {
+      if (choice === "安装依赖") void vscode.commands.executeCommand(installDepsCommand);
+    });
+    return true;
+  };
+
+  const controller = new ChatController(supervisor, log, uiState, offerDependencyInstall);
   const chatView = new ChatViewProvider(context.extensionUri, controller, log);
   context.subscriptions.push(
     controller,
@@ -101,6 +121,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     .catch((error: unknown) => {
       // 首次启动失败不阻塞激活：用户点诊断时再给出具体原因
       log.warn(`内核未就绪，宿主工具暂不可用：${error instanceof Error ? error.message : String(error)}`);
+      offerDependencyInstall(error);
     });
   void hostToolsReady;
 
@@ -311,6 +332,57 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
 
+    vscode.commands.registerCommand(installDepsCommand, async () => {
+      const fallback = pythonCandidates(supervisor.workspaceRoot)[0];
+      const target = supervisor.installTarget ?? fallback;
+      if (!target) {
+        void vscode.window.showWarningMessage(
+          "没有可安装依赖的 Python 解释器：请安装 Python ≥3.11，或设置 `promptbookCopilot.python.path`。",
+        );
+        return;
+      }
+      const coreDir = resolveCoreDir(supervisor.workspaceRoot, context.extensionPath);
+      const abort = new AbortController();
+      log.info(`安装 Python 依赖：${target.python}（${target.source}）← ${coreDir}`);
+      const result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `安装 Promptbook Copilot 的 Python 依赖：${target.python}`,
+          cancellable: true,
+        },
+        async (progress, token) => {
+          token.onCancellationRequested(() => abort.abort());
+          progress.report({ message: coreDir });
+          return installCoreDependencies(target.python, coreDir, {
+            signal: abort.signal,
+            onLine: (line) => log.info(`[deps] ${line}`),
+          });
+        },
+      );
+      if (!result.ok) {
+        log.error(`安装 Python 依赖失败：\n${result.output}`);
+        void vscode.window.showErrorMessage(
+          `安装 Python 依赖失败（${target.python}）：${result.output.split("\n").slice(-5).join("\n")}`,
+        );
+        return;
+      }
+      log.info(
+        `已为 ${target.python} 安装 core 依赖` +
+          (result.retriedBreakSystemPackages ? "（PEP 668，已用 --break-system-packages 重试）" : ""),
+      );
+      void vscode.window.showInformationMessage(
+        `已为 ${target.python} 安装 Promptbook Copilot 的 Python 依赖，内核将重启。`,
+      );
+      try {
+        controller.abortForRestart();
+        const peer = await supervisor.restart();
+        ensureHostTools(peer);
+        controller.refreshConfig();
+      } catch (error) {
+        log.warn(`安装依赖后重启内核失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }),
+
     vscode.commands.registerCommand("promptbookCopilot.diagnostics", async () => {
       log.show();
       try {
@@ -334,9 +406,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         );
       } catch (error) {
         log.error(error instanceof Error ? error : String(error));
-        void vscode.window.showErrorMessage(
-          `内核启动失败：${error instanceof Error ? error.message : String(error)}`,
-        );
+        if (!offerDependencyInstall(error)) {
+          void vscode.window.showErrorMessage(
+            `内核启动失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
     }),
   );

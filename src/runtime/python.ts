@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
+import { classifyProbeFailure, PROBE_ARGS, type ProbeFailure } from "./probeCode";
+
 export interface PythonResolution {
   python: string;
   source: string;
@@ -11,8 +13,8 @@ export interface PythonResolution {
 /**
  * 按优先级列出候选解释器。
  *
- * 注意：这里刻意**不**调用 `ms-python.python` 的 exports API —— 那不是稳定接口，
- * 且失败时很难诊断。等 P2 需要时再加一档，且必须 try/catch 兜住。
+ * 按设计只认 `promptbookCopilot.python.path` + 常规约定（工作区 .venv → PATH），
+ * 不读 `ms-python.python` 选中的解释器。
  */
 export function pythonCandidates(workspaceRoot: string): PythonResolution[] {
   const out: PythonResolution[] = [];
@@ -37,21 +39,20 @@ export function pythonCandidates(workspaceRoot: string): PythonResolution[] {
   return out;
 }
 
+export type ProbeCoreResult = { ok: true; version: string } | ({ ok: false } & ProbeFailure);
+
 /**
- * 预检：这个解释器能不能 import promptbook_copilot。
+ * 预检：这个解释器能不能真正把内核跑起来。
  *
- * 打开一个没有 `.venv` 的目录时，PATH 里的 `python3` 往往没装依赖，
- * 直接 spawn 只会得到 `exit code=1` 和一行 stderr。这里提前跑一次
- * `python -c "import promptbook_copilot"`，把真实原因带回给用户。
+ * 必须 import promptbook_copilot.__main__（见 probeCode.ts）：只 import promptbook_copilot
+ * 不够（`__init__.py` 只有 `__version__`，缺第三方依赖也能过）。失败时按
+ * missing-core / missing-dependency / failed 归类，供上层决定是否提供「安装依赖」。
  */
-export function probeCore(
-  python: string,
-  pythonPath: string,
-): Promise<{ ok: true; version: string } | { ok: false; error: string }> {
+export function probeCore(python: string, pythonPath: string): Promise<ProbeCoreResult> {
   return new Promise((resolve) => {
     execFile(
       python,
-      ["-c", "import promptbook_copilot; print(promptbook_copilot.__version__)"],
+      [...PROBE_ARGS],
       {
         env: {
           ...process.env,
@@ -68,8 +69,8 @@ export function probeCore(
           resolve({ ok: true, version: String(stdout).trim() });
           return;
         }
-        const detail = String(stderr).trim() || error.message || String(error);
-        resolve({ ok: false, error: detail.split("\n").slice(-3).join("\n") });
+        const failure = classifyProbeFailure(String(stderr), error.message || String(error));
+        resolve({ ok: false, ...failure });
       },
     );
   });
@@ -86,4 +87,9 @@ export function resolveCorePath(workspaceRoot: string, extensionPath: string): s
   const inWorkspace = path.join(workspaceRoot, "core", "src");
   if (existsSync(path.join(inWorkspace, "promptbook_copilot"))) return inWorkspace;
   return path.join(extensionPath, "core", "src");
+}
+
+/** core 包根目录（含 pyproject.toml）：`pip install <coreDir>` 的入参。 */
+export function resolveCoreDir(workspaceRoot: string, extensionPath: string): string {
+  return path.dirname(resolveCorePath(workspaceRoot, extensionPath));
 }
