@@ -53,7 +53,13 @@ export function probeCore(
       python,
       ["-c", "import promptbook_copilot; print(promptbook_copilot.__version__)"],
       {
-        env: { ...process.env, PYTHONPATH: pythonPath, PYTHONUNBUFFERED: "1" },
+        env: {
+          ...process.env,
+          PYTHONPATH: pythonPath,
+          PYTHONUNBUFFERED: "1",
+          PYTHONUTF8: "1",
+          PYTHONIOENCODING: "utf-8",
+        },
         timeout: 20_000,
         encoding: "utf8",
       },

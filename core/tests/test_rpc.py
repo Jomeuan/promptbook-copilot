@@ -71,3 +71,18 @@ def test_rpc_error_propagates_code() -> None:
         "message": "拒绝执行",
         "data": {"tool": "run_in_terminal"},
     }
+
+
+def test_utf8_stdio_survives_emoji_on_gbk_console() -> None:
+    """Windows 中文环境下 sys.stdout 默认 GBK，带 emoji 的协议帧不能炸。"""
+    from promptbook_copilot.__main__ import _use_utf8_stdio
+
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="gbk")
+    _use_utf8_stdio([stream])
+
+    peer = RpcPeer(rfile=io.StringIO(), wfile=stream)
+    peer.notify("chat.event", {"text": "你好 👋"})
+
+    frame = json.loads(raw.getvalue().decode("utf-8"))
+    assert frame["params"]["text"] == "你好 👋"

@@ -50,6 +50,10 @@ def _run_command(spec: VariableSpec, workspace: str) -> str:
             cwd=workspace,
             capture_output=True,
             text=True,
+            # 固定 UTF-8：Windows 上 text=True 默认按本地代码页（GBK）解码，
+            # 命令输出一有非 GBK 字符（如 emoji 👋）就 UnicodeDecodeError。
+            encoding="utf-8",
+            errors="replace",
             timeout=spec.timeout_ms / 1000,
             check=False,
         )

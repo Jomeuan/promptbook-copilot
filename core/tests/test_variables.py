@@ -71,6 +71,29 @@ def test_failed_command_renders_unknown(tmp_path: Path) -> None:
     assert render_variable("git", snapshot) == "未知"
 
 
+def test_command_output_is_decoded_as_utf8(monkeypatch, tmp_path: Path) -> None:
+    """Windows 上 text=True 默认按 GBK 解码；必须显式固定 UTF-8 + 容错替换。"""
+    import subprocess
+
+    from promptbook_copilot.prompts import variables as variables_module
+
+    seen: dict[str, object] = {}
+
+    def fake_run(*args, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, stdout="你好 👋", stderr="")
+
+    monkeypatch.setattr(variables_module.subprocess, "run", fake_run)
+    _write_config(tmp_path, '{"variables":{"greeting":{"command":"echo hi"}}}')
+    config = load_variable_injection(str(tmp_path))
+
+    snapshot = probe_variables(str(tmp_path), config.specs_for(["greeting"]))
+
+    assert snapshot.values["greeting"] == "你好 👋"
+    assert seen["encoding"] == "utf-8"
+    assert seen["errors"] == "replace"
+
+
 def test_only_referenced_variables_are_selected(tmp_path: Path) -> None:
     _write_config(
         tmp_path,

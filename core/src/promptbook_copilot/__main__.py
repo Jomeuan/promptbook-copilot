@@ -8,11 +8,31 @@ from __future__ import annotations
 import logging
 import platform
 import sys
+from collections.abc import Iterable
 
 from . import PROTOCOL_VERSION, __version__
 from .config import Config
 from .rpc import RpcPeer
 from .session import SessionManager
+
+
+def _use_utf8_stdio(streams: Iterable[object] | None = None) -> None:
+    """统一把 stdio 设成 UTF-8。
+
+    Windows 中文环境的 Python 默认按本地代码页（cp936/GBK）解编码 stdio，
+    协议帧里一出现 GBK 编不了的字符（比如 emoji 👋 U+1F44B）就会
+    UnicodeEncodeError —— 整次 run 因此以 error 结束。JSON-RPC 约定 UTF-8，
+    扩展侧（Node）也按 UTF-8 读写，这里对齐即可。
+    """
+    targets = streams if streams is not None else (sys.stdin, sys.stdout, sys.stderr)
+    for stream in targets:
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
 
 
 def _build_peer(config: Config) -> RpcPeer:
@@ -100,6 +120,7 @@ def _build_peer(config: Config) -> RpcPeer:
 
 
 def main() -> int:
+    _use_utf8_stdio()
     # 日志走 stderr：stdout 是协议通道，绝不能污染
     logging.basicConfig(
         level=logging.INFO,

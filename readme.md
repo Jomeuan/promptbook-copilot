@@ -378,6 +378,16 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"hello","params":{}}' \
 - **`out/dev-mcp.mjs` 必须在客户端断开时主动退出**。stdio MCP server 若只靠 stdin EOF 退出，会被子进程句柄吊住，客户端看起来像卡死。已在 `transport.onclose` 里接 `shutdown()`。
 - **TS 的模块类型按最近的 `package.json` 判定**。根目录是 CJS（扩展必须是 CJS），所以 `tools/dev-mcp/package.json` 单独声明 `"type": "module"`，否则 `import.meta` 与顶层 `await` 直接编译报错。
 
+#### Windows 上的 UTF-8
+
+扩展拉内核时已在子进程 env 里设 `PYTHONUTF8=1`（Python UTF-8 模式，PEP 540）+ `PYTHONIOENCODING=utf-8`，内核入口还会 `_use_utf8_stdio()`——**不改 Windows 系统设置也能跑**。如果希望这台 Windows 机器本身也更 UTF-8：
+
+| 范围 | 做法 | 说明 |
+|---|---|---|
+| 只给 Python | `setx PYTHONUTF8 1`（或 `scripts/enable-windows-utf8.ps1`） | 用户环境变量，新开终端 / 进程生效，最安全 |
+| 整个系统 | 设置 → 时间和语言 → 语言和区域 → 管理语言设置 → 更改系统区域设置 → 勾「Beta: 使用 Unicode UTF-8 提供全球语言支持」→ 重启（等价 ACP/OEMCP=65001） | 老 Win32 程序可能乱码，慎用 |
+| 单个终端 | `chcp 65001` | 只对当前会话有效 |
+
 ---
 
 ### 13. Demo 已实现的能力

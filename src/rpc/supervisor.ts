@@ -96,6 +96,12 @@ export class CoreSupervisor implements vscode.Disposable {
         ...process.env,
         PYTHONPATH: pythonPath,
         PYTHONUNBUFFERED: "1",
+        // 协议是 UTF-8 NDJSON：Windows 默认按本地代码页（GBK）解编码子进程 stdio，
+        // 模型输出一有 emoji（如 👋 U+1F44B）就 UnicodeEncodeError，整次 run 直接 error。
+        // PYTHONUTF8=1 是 Python 的 UTF-8 模式（PEP 540）：不只是 stdio，open() 的默认
+        // 编码、subprocess、文件名也都是 UTF-8；PYTHONIOENCODING 再兜一层 stdio。
+        PYTHONUTF8: "1",
+        PYTHONIOENCODING: "utf-8",
         PROMPTBOOK_COPILOT_WORKSPACE: workspaceRoot,
         PROMPTBOOK_COPILOT_BASE_URL: config.get<string>("baseUrl") ?? "https://api.deepseek.com",
         PROMPTBOOK_COPILOT_MODEL: config.get<string>("model") ?? "deepseek-chat",

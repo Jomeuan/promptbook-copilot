@@ -49,6 +49,9 @@ def _minimal_env(hook_dir: str, workspace: str) -> dict[str, str]:
         "LC_ALL": os.environ.get("LC_ALL", ""),
         "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+        # Windows 默认代码页是 GBK；把 Python 的 UTF-8 模式也传给 hook 子进程。
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
         "HOOK_DIR": hook_dir,
         "PROMPTBOOK_COPILOT_WORKSPACE": workspace,
     }
