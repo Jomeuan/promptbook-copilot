@@ -1,0 +1,10 @@
+{
+  "name": "python-format",
+  "events": ["post-tool"],
+  "matcher": { "tool": ["write_file"], "path": ["**/*.py"] },
+  "command": ["python", "${HOOK_DIR}/scripts/lint.py"],
+  "timeoutMs": 30000,
+  "blocking": true,
+  "onFailure": "feedback",
+  "priority": 60
+}

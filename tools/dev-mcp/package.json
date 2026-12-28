@@ -1,0 +1,6 @@
+{
+  "name": "promptbook-copilot-dev-mcp",
+  "private": true,
+  "type": "module",
+  "description": "开发用 MCP：构建 / 单测 / 驱动内核 / 读扩展宿主日志（SDK 依赖由根 package.json 提供）"
+}

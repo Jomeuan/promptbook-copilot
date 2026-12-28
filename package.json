@@ -1,0 +1,264 @@
+{
+  "name": "promptbook-copilot",
+  "displayName": "Promptbook Copilot",
+  "description": "自建 agent：Python 内核 + VS Code 薄壳，提示词完全可控",
+  "version": "0.0.1",
+  "publisher": "jomeuan",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "promptbook-copilot",
+          "title": "Promptbook",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "promptbook-copilot": [
+        {
+          "type": "webview",
+          "id": "promptbookCopilot.chat",
+          "name": "Chat",
+          "contextualTitle": "Promptbook Copilot"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "promptbookCopilot.openChat",
+        "title": "打开聊天视图",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.setApiKey",
+        "title": "设置 API Key",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.showRequest",
+        "title": "查看本次请求的 payload",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.showTranscript",
+        "title": "查看交互明细（发给模型的完整提示词）",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.openRequestLog",
+        "title": "打开 requests.jsonl（原始请求日志）",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.resumeSession",
+        "title": "续跑上次任务（恢复上下文）",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.validateAgent",
+        "title": "校验 .agents 约定",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.diagnostics",
+        "title": "诊断：内核握手与环境自检",
+        "category": "Promptbook Copilot"
+      },
+      {
+        "command": "promptbookCopilot.cancelRun",
+        "title": "终止本轮与后台任务",
+        "category": "Promptbook Copilot"
+      }
+    ],
+    "configuration": {
+      "title": "Promptbook Copilot",
+      "properties": {
+        "promptbookCopilot.python.path": {
+          "type": "string",
+          "default": "",
+          "description": "手动指定 Python 解释器（留空则依次尝试：工作区 .venv → PATH 的 python3；每个候选都会先校验能否 import promptbook_copilot）",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.baseUrl": {
+          "type": "string",
+          "default": "https://api.deepseek.com",
+          "description": "OpenAI 兼容服务的 base_url（换厂商只改这里和 model）",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.model": {
+          "type": "string",
+          "default": "deepseek-chat",
+          "description": "模型名",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.agent": {
+          "type": "string",
+          "default": "default",
+          "description": "使用哪个 `.agents/agents/<name>.agent.md`（名称不含 .agent.md）",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.maxSteps": {
+          "type": "number",
+          "default": 512,
+          "minimum": 1,
+          "maximum": 2000,
+          "description": "单次 Run 的模型调用（Step）上限；工具调用另算",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.maxToolCalls": {
+          "type": "number",
+          "default": 512,
+          "minimum": 1,
+          "maximum": 2000,
+          "description": "单次 Run 的工具调用总数上限",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.contextWindowTokens": {
+          "type": "number",
+          "default": 128000,
+          "minimum": 1000,
+          "description": "当前模型的最大上下文窗口（token），用于把 contextTokens 的 0~1 小数换算成 token 数。默认 128000 只是常见值，内核不会从模型 / 供应商元数据自动探测，换模型时请按模型文档设置；<=0 或非数字时回落默认 128000。修改后内核会自动重启",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.contextTokens": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "default": 0.6,
+          "description": "触发上下文压缩的阈值（历史估算超过它就把旧工具段折叠为快照）：(0, 1) 的小数 = 占最大上下文窗口（promptbookCopilot.contextWindowTokens）的比例（默认 0.7 → 窗口的 70%）；1 = 整个窗口（100%）；大于 1 的整数 = 绝对 token 数（如 120000）；其余取值（<=0、非整数且 >1、非数字，含 nan/inf）回落默认。修改后内核会自动重启",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.contextTargetTokens": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "default": 0.3,
+          "description": "上下文压缩的目标阈值：历史估算超过 promptbookCopilot.contextTokens 触发压缩后，会一直把旧工具段摘要折叠进 Run 快照，直到历史估算回落到它以下（避免每步都触发压缩）。取值规则同 contextTokens：(0, 1) 的小数 = 占最大上下文窗口（promptbookCopilot.contextWindowTokens）的比例；1 = 整个窗口（100%）；大于 1 的整数 = 绝对 token 数；0 或非法值 = 不额外多压（压到触发阈值即停）。修改后内核会自动重启",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.toolScope": {
+          "type": "string",
+          "enum": [
+            "readonly",
+            "standard"
+          ],
+          "enumDescriptions": [
+            "只读：只向模型暴露 read_file 等读取类工具",
+            "标准：读写文件、执行命令；危险操作由 pre-tool hook 拦截"
+          ],
+          "default": "standard",
+          "description": "agent 的工具权限范围。被策略挡掉的工具不会出现在模型的 tools[] 里，也无法调用。",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.logRequests": {
+          "type": "boolean",
+          "default": true,
+          "description": "把每次模型调用的完整 system / messages / tools 写入 requests.jsonl（本地日志，会占磁盘）",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.router": {
+          "type": "string",
+          "enum": [
+            "off",
+            "llm"
+          ],
+          "default": "off",
+          "enumDescriptions": [
+            "全量注入技能索引（基线）",
+            "每个 Turn 用便宜模型直选要注入的技能；失败时 fail-open 全量注入"
+          ],
+          "description": "技能索引的路由方式",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.routerModel": {
+          "type": "string",
+          "default": "",
+          "description": "Router 用的模型（留空 = 主模型）；建议便宜模型 + temperature=0",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.criticModel": {
+          "type": "string",
+          "default": "",
+          "description": "critic 评审模型（留空 = 本轮主模型）；建议便宜模型",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.criticBaseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "critic 用的 base_url（留空 = promptbookCopilot.baseUrl）；可让评审走不同端点",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.criticApiKeyEnv": {
+          "type": "string",
+          "default": "",
+          "description": "critic 专用 API Key 的环境变量名（留空 = 主 key）；只写变量名，不写密钥本体",
+          "scope": "machine-overridable"
+        },
+        "promptbookCopilot.reasoningEffort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "default",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "enumDescriptions": [
+            "不开启思考模式",
+            "开启思考模式，服务端默认强度（DeepSeek 默认 high，OpenAI 默认 medium）",
+            "最低思考强度（DeepSeek 映射为 low）",
+            "低思考强度",
+            "中等思考强度（DeepSeek 映射为 high）",
+            "高思考强度",
+            "更高思考强度（DeepSeek 映射为 high）",
+            "最高思考强度"
+          ],
+          "default": "none",
+          "description": "思考模式与强度（仅主模型）：none 关闭思考，其余取值开启思考（DeepSeek 按官方映射转换，OpenAI 取值随模型而定）。修改后内核会自动重启",
+          "scope": "machine-overridable"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "setup": "bash scripts/setup.sh",
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run build",
+    "test:core": ".venv/bin/python -m pytest -q",
+    "e2e": ".venv/bin/python scripts/e2e.py",
+    "dev:mcp": "tsx tools/dev-mcp/src/index.ts"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^26.6.11",
+    "@types/vscode": "^1.146.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "enabled": true,
+  "variables": {
+    "workspace": { "command": "pwd" },
+    "system": { "command": "uname -sm" },
+    "python": { "command": "python3 --version" },
+    "git": { "command": "git status --short --branch" },
+    "remote": {
+      "command": "if [ -n \"$REMOTE_CONTAINERS\" ] || [ -n \"$CODESPACES\" ]; then echo \"dev-container（VS Code 远程开发容器内）\"; elif [ -n \"$SSH_CONNECTION\" ] || [ -n \"$SSH_CLIENT\" ]; then echo \"ssh-remote（通过 SSH 连接的远程主机）\"; else echo \"local（本机环境，未使用远程连接）\"; fi"
+    },
+    "container": {
+      "command": "if [ -f /.dockerenv ]; then echo \"docker（运行在 Docker 容器内）\"; elif grep -qaE 'docker|kubepods' /proc/1/cgroup 2>/dev/null; then echo \"docker（运行在 Docker 容器内）\"; else echo \"host（宿主机环境，未运行在容器内）\"; fi"
+    },
+    "date": { "command": "date -u '+%F'" },
+    "readme-background": {
+      "command": "awk 'f && /^## /{exit} /^## 背景/{f=1;next} f' readme.md"
+    },
+    "project-tree": {
+      "command": "find . -maxdepth 2 -type d -not -path './.git*' -not -path '*/__pycache__*' -not -path './log*' -not -path './sessions*' -not -path './node_modules*' -not -path './.venv*' -not -path './.ruff_cache*' -not -path '*/.pytest_cache*' | sort",
+      "timeoutMs": 3000,
+      "format": "block",
+      "maxChars": 2000
+    },
+    "curl": { "command": "curl --version | awk 'NR==1{print $2}'"},
+    "grep": { "command": "grep --version"},
+    "npm": { "command": "npm --version"}
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "critic",
+  "events": ["post-run"],
+  "temperature": 0,
+  "maxTokens": 400,
+  "triggers": ["final", "writeLines>20"],
+  "maxFindings": 5,
+  "maxRevisions": 1
+}

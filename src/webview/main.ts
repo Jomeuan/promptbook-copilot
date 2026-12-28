@@ -1,0 +1,1336 @@
+import { renderMarkdown } from "./markdown";
+import { DEFAULT_SESSION_TITLE } from "../chat/protocol";
+import type {
+  Attachment,
+  ChatEvent,
+  ChatUsage,
+  FileChange,
+  HostMessage,
+  NoticeTone,
+  SessionSummary,
+  TurnRecord,
+  UiState,
+  WebviewMessage,
+} from "../chat/protocol";
+
+declare function acquireVsCodeApi(): {
+  postMessage(message: WebviewMessage): void;
+  getState(): unknown;
+  setState(state: unknown): void;
+};
+
+const vscode = acquireVsCodeApi();
+
+function requireEl<T extends HTMLElement = HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`webview 缺少元素 #${id}`);
+  return node as T;
+}
+
+const messagesEl = requireEl("messages");
+const statusEl = requireEl("status");
+const statusTextEl = requireEl("statusText");
+const statusDotEl = requireEl("statusDot");
+const changesBarEl = requireEl("changesBar");
+const metaEl = requireEl("meta");
+const bannerEl = requireEl("banner");
+const bannerTextEl = requireEl("bannerText");
+const bannerBtn = requireEl<HTMLButtonElement>("bannerBtn");
+const inputEl = requireEl<HTMLTextAreaElement>("input");
+const composerEl = requireEl<HTMLFormElement>("composer");
+const sendBtn = requireEl<HTMLButtonElement>("sendBtn");
+const stopBtn = requireEl<HTMLButtonElement>("stopBtn");
+const newBtn = requireEl<HTMLButtonElement>("newBtn");
+const sessionTitleBtn = requireEl<HTMLButtonElement>("sessionTitleBtn");
+const sessionsBtn = requireEl<HTMLButtonElement>("sessionsBtn");
+const sessionsCloseBtn = requireEl<HTMLButtonElement>("sessionsCloseBtn");
+const sessionsPanelEl = requireEl("sessionsPanel");
+const sessionsListEl = requireEl("sessionsList");
+const attachmentsBarEl = requireEl("attachmentsBar");
+const contextMenuEl = requireEl("contextMenu");
+
+// ---------------------------------------------------------------- DOM 小工具
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function truncate(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit)}…`;
+}
+
+function summarizeArgs(args?: Record<string, unknown>): string {
+  if (!args) return "";
+  const parts = Object.entries(args).map(([key, value]) => {
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    return `${key}=${truncate(String(text).replace(/\s+/g, " "), 60)}`;
+  });
+  return truncate(parts.join(" "), 160);
+}
+
+function post(message: WebviewMessage): void {
+  vscode.postMessage(message);
+}
+
+// ---------------------------------------------------------------- 滚动
+
+let autoScroll = true;
+
+function nearBottom(): boolean {
+  return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
+}
+
+messagesEl.addEventListener("scroll", () => {
+  autoScroll = nearBottom();
+});
+
+function scrollToBottom(force = false): void {
+  if (force || autoScroll) messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+// ---------------------------------------------------------------- 状态
+
+interface TextRender {
+  el: HTMLElement;
+  text: string;
+  scheduled: boolean;
+}
+
+interface ReasoningRender {
+  details: HTMLDetailsElement;
+  title: HTMLElement;
+  body: HTMLElement;
+  text: string;
+  scheduled: boolean;
+}
+
+interface OpenTool {
+  name: string;
+  el: HTMLDetailsElement;
+  icon: HTMLElement;
+  status: HTMLElement;
+}
+
+interface ChangeCardHandle {
+  batchId: string;
+  el: HTMLElement;
+  summary: HTMLElement;
+  stats: HTMLElement;
+  keepBtn: HTMLButtonElement;
+  undoBtn: HTMLButtonElement;
+  diffBtn: HTMLButtonElement;
+  status: HTMLElement;
+  list: HTMLElement;
+  expanded: boolean;
+  decided: boolean;
+  changes: FileChange[];
+  decide: (action: "keep" | "undo") => void;
+}
+
+interface TurnState {
+  prompt: string;
+  modelLabel: string;
+  modelCalls: number;
+  toolsUsed: number;
+  routerSelected: string[];
+  shownTasks: Set<string>;
+  openTools: OpenTool[];
+  lastText?: TextRender;
+  lastReasoning?: ReasoningRender;
+  done: boolean;
+  /** 本轮 critic 等 hook 模型调用的累计 usage。 */
+  hookCalls: number;
+  hookUsage: { prompt: number; completion: number; cached: number };
+}
+
+let running = false;
+let turn: TurnState | undefined;
+/** 变更卡片按 batchId 全局索引：后续 Keep / Undo（包括跨轮次）都更新同一张卡。 */
+const changeCards = new Map<string, ChangeCardHandle>();
+
+// ---------------------------------------------------------------- 会话 / 附件状态
+
+let sessions: SessionSummary[] = [];
+let activeSessionId = "";
+let sessionTitle = DEFAULT_SESSION_TITLE;
+let pendingAttachments: Attachment[] = [];
+let contextRequestSeq = 0;
+let contextItems: Array<{ path: string; label: string }> = [];
+let contextIndex = -1;
+let contextTokenRange: { start: number; end: number } | undefined;
+let renamingSessionId = "";
+let pendingDeleteId = "";
+let pendingDeleteTimer: number | undefined;
+
+function showEmpty(): void {
+  messagesEl.innerHTML = "";
+  const box = el("div", "empty");
+  box.innerHTML = `
+    <div class="empty-title">Promptbook Copilot</div>
+    <p>自建 agent：模型、循环、提示词全部由本地 Python 内核控制，不依赖 GitHub Copilot 登录。</p>
+    <ul>
+      <li>在下方输入消息开始对话。</li>
+      <li>写 / 删文件会直接落盘并在对话里出现变更卡片，可事后 Keep（确认）或 Undo（回滚）。</li>
+      <li>命令在可见终端里执行。</li>
+      <li>命令面板可打开「查看本次请求的 payload」「查看交互明细」。</li>
+    </ul>`;
+  messagesEl.append(box);
+}
+
+function removeEmpty(): void {
+  const empty = messagesEl.querySelector(".empty");
+  if (empty) empty.remove();
+}
+
+function append(node: HTMLElement): void {
+  removeEmpty();
+  messagesEl.append(node);
+  scrollToBottom();
+}
+
+function setRunning(value: boolean): void {
+  running = value;
+  document.body.classList.toggle("is-running", value);
+  sendBtn.disabled = value;
+  stopBtn.classList.toggle("hidden", !value);
+  statusDotEl.classList.toggle("busy", value);
+  inputEl.placeholder = value
+    ? "正在运行…（可以先输入，结束后发送；可切换或新建其他会话并行）"
+    : "输入消息…（# 引用文件，可粘贴图片；Enter 发送，Shift+Enter 换行）";
+}
+
+function setStatus(text: string | null): void {
+  if (!text) {
+    statusEl.classList.add("hidden");
+    statusTextEl.textContent = "";
+    return;
+  }
+  statusEl.classList.remove("hidden");
+  statusTextEl.textContent = text;
+}
+
+function updateUiState(state: UiState): void {
+  const effort = state.reasoningEffort ?? "none";
+  const thinking =
+    effort && effort !== "none" ? `思考:${effort === "default" ? "默认" : effort}` : "";
+  const bits = [state.model, state.agent ? `@${state.agent}` : "", thinking, state.workspace].filter(
+    Boolean,
+  );
+  const label = bits.join(" · ");
+  metaEl.textContent = label;
+  metaEl.title = label;
+  if (state.hasApiKey) {
+    bannerEl.classList.add("hidden");
+  } else {
+    bannerEl.classList.remove("hidden");
+    bannerTextEl.textContent = "尚未配置 API Key。";
+  }
+}
+
+// ---------------------------------------------------------------- 一轮的开始 / 文本
+
+function attachmentLabel(item: Attachment): string {
+  const kind = item.kind === "image" ? "图片" : item.kind === "selection" ? "选区" : "文件";
+  return `${kind}：${item.name ?? item.path ?? ""}`;
+}
+
+function renderAttachmentItems(container: HTMLElement, attachments?: Attachment[]): void {
+  if (!attachments || attachments.length === 0) return;
+  const box = el("div", "msg-attachments");
+  for (const item of attachments) {
+    if (item.kind === "image" && item.dataUrl) {
+      const image = document.createElement("img");
+      image.src = item.dataUrl;
+      image.alt = item.name ?? "image";
+      image.className = "msg-image";
+      box.append(image);
+    } else {
+      box.append(el("span", "msg-attachment-chip", attachmentLabel(item)));
+    }
+  }
+  container.append(box);
+}
+
+function startTurn(prompt: string, attachments?: Attachment[]): void {
+  const userEl = el("div", "msg user");
+  if (prompt) userEl.append(el("div", "user-text", prompt));
+  renderAttachmentItems(userEl, attachments);
+  append(userEl);
+
+  turn = {
+    prompt,
+    modelLabel: "?",
+    modelCalls: 0,
+    toolsUsed: 0,
+    routerSelected: [],
+    shownTasks: new Set(),
+    openTools: [],
+    done: false,
+    hookCalls: 0,
+    hookUsage: { prompt: 0, completion: 0, cached: 0 },
+  };
+  setRunning(true);
+  setStatus("正在准备…");
+}
+
+function flushText(target: TurnState): void {
+  const item = target.lastText;
+  if (!item) return;
+  item.el.innerHTML = renderMarkdown(item.text);
+  item.scheduled = false;
+}
+
+function endReasoning(target: TurnState): void {
+  const item = target.lastReasoning;
+  if (!item) return;
+  target.lastReasoning = undefined;
+  item.details.open = false;
+  item.title.textContent = item.text ? `思考过程 · ${item.text.length} 字` : "思考过程";
+}
+
+function appendReasoning(target: TurnState, text: string): void {
+  if (!text) return;
+  if (!target.lastReasoning) {
+    const details = el("details", "card reasoning");
+    details.open = true;
+    const summary = el("summary", "card-summary");
+    const title = el("span", "reasoning-title", "思考中…");
+    summary.append(el("span", "card-icon", "💭"), title);
+    const body = el("div", "reasoning-body");
+    details.append(summary, body);
+    append(details);
+    target.lastReasoning = { details, title, body, text: "", scheduled: false };
+  }
+  const item = target.lastReasoning;
+  item.text += text;
+  if (item.scheduled) return;
+  item.scheduled = true;
+  requestAnimationFrame(() => {
+    item.scheduled = false;
+    item.body.textContent = item.text;
+    if (turn === target && target.lastReasoning === item && autoScroll) scrollToBottom();
+  });
+}
+
+function endText(target: TurnState): void {
+  endReasoning(target);
+  flushText(target);
+  target.lastText = undefined;
+}
+
+function scheduleTextRender(target: TurnState, item: TextRender): void {
+  if (item.scheduled) return;
+  item.scheduled = true;
+  requestAnimationFrame(() => {
+    item.scheduled = false;
+    item.el.innerHTML = renderMarkdown(item.text);
+    if (turn === target && target.lastText === item && autoScroll) scrollToBottom();
+  });
+}
+
+function appendDelta(target: TurnState, text: string): void {
+  if (!text) return;
+  if (target.lastReasoning) endReasoning(target);
+  if (!target.lastText) {
+    const wrapper = el("div", "msg assistant");
+    const body = el("div", "md");
+    wrapper.append(body);
+    append(wrapper);
+    target.lastText = { el: body, text: "", scheduled: false };
+  }
+  target.lastText.text += text;
+  scheduleTextRender(target, target.lastText);
+}
+
+// ---------------------------------------------------------------- 卡片 / 提示
+
+function appendNotice(
+  text: string,
+  tone: NoticeTone = "info",
+  options: { cancelAction?: boolean } = {},
+): HTMLElement {
+  const node = el("div", `notice ${tone}`);
+  const body = el("div", "notice-body");
+  body.innerHTML = renderMarkdown(text);
+  node.append(body);
+  if (options.cancelAction) {
+    const button = el("button", "link-btn", "终止本轮与后台任务");
+    button.type = "button";
+    button.addEventListener("click", () => post({ type: "cancel" }));
+    node.append(button);
+  }
+  append(node);
+  return node;
+}
+
+function usageTokens(usage?: ChatUsage): string {
+  if (!usage || !(usage.prompt || usage.completion || usage.total)) return "";
+  const prompt = usage.prompt ?? 0;
+  const completion = usage.completion ?? 0;
+  const cached = usage.cached ?? 0;
+  const base = `tokens ${prompt}/${completion}`;
+  if (prompt <= 0) return base;
+  const pct = Math.round((cached * 100) / prompt);
+  return `${base} · 缓存命中 ${cached}（${pct}%）`;
+}
+
+function usageOfMeta(meta?: Record<string, unknown>): ChatUsage | undefined {
+  const raw = meta?.["usage"];
+  if (!raw || typeof raw !== "object") return undefined;
+  const item = raw as Record<string, unknown>;
+  return {
+    prompt: Number(item["prompt"] ?? 0),
+    completion: Number(item["completion"] ?? 0),
+    total: Number(item["total"] ?? 0),
+    cached: Number(item["cached"] ?? 0),
+  };
+}
+
+function appendFooter(target: TurnState, event: ChatEvent): void {
+  const usage = event.usage ?? {};
+  const stepCount = target.modelCalls || event.steps || event.rounds || 0;
+  const parts = [
+    `模型 ${event.model ?? target.modelLabel}`,
+    `模型调用 ${stepCount} 次`,
+    `工具 ${event.toolCalls ?? target.toolsUsed} 次`,
+  ];
+  const mainUsage = usageTokens(usage);
+  if (mainUsage) parts.push(mainUsage);
+  if (target.hookCalls > 0) {
+    const hookUsage: ChatUsage = {
+      prompt: target.hookUsage.prompt,
+      completion: target.hookUsage.completion,
+      total: target.hookUsage.prompt + target.hookUsage.completion,
+      cached: target.hookUsage.cached,
+    };
+    const hookTokens = usageTokens(hookUsage);
+    if (hookTokens) parts.push(`评审 ${target.hookCalls} 次 ${hookTokens}`);
+  }
+  if (target.routerSelected.length > 0) parts.push(`技能 ${target.routerSelected.join("、")}`);
+  if (event.status && event.status !== "ok") parts.push(`状态 ${event.status}`);
+  append(el("div", "footer", parts.join(" · ")));
+}
+
+function appendToolCall(target: TurnState, event: ChatEvent, count = true): void {
+  const details = el("details", "card tool running");
+  const summary = el("summary", "card-summary");
+  const icon = el("span", "card-icon", "🔧");
+  const name = el("code", "tool-name", event.name ?? "tool");
+  const args = el("span", "tool-args", summarizeArgs(event.args));
+  const status = el("span", "tool-status", "…");
+  summary.append(icon, name, args, status);
+  details.append(summary);
+  append(details);
+  if (count) target.toolsUsed += 1;
+  target.openTools.push({ name: event.name ?? "", el: details, icon, status });
+}
+
+function updateToolResult(target: TurnState, event: ChatEvent): void {
+  const name = event.name ?? "";
+  let entry: OpenTool | undefined;
+  for (let i = target.openTools.length - 1; i >= 0; i -= 1) {
+    const candidate = target.openTools[i];
+    if (candidate && candidate.name === name) {
+      entry = candidate;
+      target.openTools.splice(i, 1);
+      break;
+    }
+  }
+  if (!entry) {
+    // 没有配对 tool_call（例如 invalid_tool_calls 只发 tool_result）：补一张卡
+    appendToolCall(target, { runId: event.runId, kind: "tool_call", name }, false);
+    entry = target.openTools.pop();
+  }
+  if (!entry) return;
+
+  const ok = event.ok !== false;
+  entry.el.classList.remove("running");
+  entry.el.classList.add(ok ? "ok" : "failed");
+  entry.icon.textContent = ok ? "✅" : "⚠️";
+  entry.status.textContent = ok ? "完成" : "失败";
+
+  const preview = event.preview ?? "";
+  if (preview) {
+    const body = el("div", "card-body");
+    const pre = el("pre", "tool-preview", truncate(preview, 400));
+    body.append(pre);
+    entry.el.append(body);
+  }
+  if (!ok) entry.el.open = true;
+}
+
+function appendTask(item: Record<string, unknown>): void {
+  const id = String(item["taskId"] ?? "");
+  const label = String(item["label"] ?? "");
+  const state = String(item["state"] ?? "done");
+  const ok = item["ok"] === true;
+  const exitCode = item["exitCode"];
+  const seconds = item["durationS"];
+  const statusBits = [state];
+  if (typeof exitCode === "number") statusBits.push(`exit=${exitCode}`);
+  if (typeof seconds === "number") statusBits.push(`${seconds}s`);
+
+  const details = el("details", "card task");
+  const summary = el("summary", "card-summary");
+  summary.append(
+    el("span", "card-icon", ok ? "✅" : "⚠️"),
+    el("code", "tool-name", `task:${id}`),
+    el("span", "tool-args", label),
+    el("span", "tool-status", statusBits.join(" · ")),
+  );
+  details.append(summary);
+
+  const logPath = String(item["logPath"] ?? "");
+  if (logPath) {
+    const body = el("div", "card-body");
+    body.append(el("div", "task-log-path", `日志：${logPath}`));
+    details.append(body);
+  }
+  append(details);
+}
+
+// ---------------------------------------------------------------- 变更卡片（Keep / Undo）
+
+const DIFF_ICON =
+  '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="2.2" y="2.2" width="8" height="10" rx="1"/><path d="M5 5.2h2.4M5 7.6h2.4M5 10h1.6M11.2 5.6v7.4M8 12.2h6.2"/></svg>';
+
+function createChangeCard(batchId: string): ChangeCardHandle {
+  const card = el("div", "change-card");
+  const head = el("div", "change-head");
+
+  const toggle = el("button", "change-toggle");
+  toggle.type = "button";
+  toggle.title = "展开 / 折叠";
+  toggle.setAttribute("aria-expanded", "true");
+  const caret = el("span", "change-caret", "▾");
+  const summary = el("span", "change-summary");
+  const stats = el("span", "change-stats");
+  // 整个头部摘要都可点击折叠，对齐 Copilot Chat 的「N files changed」标题。
+  toggle.append(caret, summary, stats);
+
+  const spacer = el("span", "change-spacer");
+  const status = el("span", "change-status");
+
+  const keepBtn = el("button", "change-btn keep", "Keep");
+  keepBtn.type = "button";
+  keepBtn.title = "保留这些修改（清除待审阅状态）";
+  const undoBtn = el("button", "change-btn undo", "Undo");
+  undoBtn.type = "button";
+  undoBtn.title = "撤销这些修改（恢复写入前的内容）";
+  const diffBtn = el("button", "change-btn icon");
+  diffBtn.type = "button";
+  diffBtn.title = "打开差异";
+  diffBtn.setAttribute("aria-label", "打开差异");
+  diffBtn.innerHTML = DIFF_ICON;
+
+  head.append(toggle, spacer, status, keepBtn, undoBtn, diffBtn);
+  const list = el("div", "change-list");
+  card.append(head, list);
+
+  const handle: ChangeCardHandle = {
+    batchId,
+    el: card,
+    summary,
+    stats,
+    keepBtn,
+    undoBtn,
+    diffBtn,
+    status,
+    list,
+    expanded: true,
+    decided: false,
+    changes: [],
+    decide: () => undefined,
+  };
+
+  toggle.addEventListener("click", () => {
+    handle.expanded = !handle.expanded;
+    card.classList.toggle("collapsed", !handle.expanded);
+    toggle.setAttribute("aria-expanded", String(handle.expanded));
+  });
+
+  handle.decide = (action: "keep" | "undo"): void => {
+    if (handle.decided) return;
+    handle.decided = true;
+    keepBtn.disabled = true;
+    undoBtn.disabled = true;
+    status.textContent = "处理中…";
+    refreshChangesBar();
+    post({ type: "changeDecision", batchId, action });
+  };
+  keepBtn.addEventListener("click", () => handle.decide("keep"));
+  undoBtn.addEventListener("click", () => handle.decide("undo"));
+  diffBtn.addEventListener("click", () => {
+    const first = handle.changes[0];
+    if (first) post({ type: "openChangeDiff", changeId: first.id });
+  });
+
+  return handle;
+}
+
+function updateChangeCard(handle: ChangeCardHandle, changes: FileChange[]): void {
+  handle.changes = changes;
+  const added = changes.reduce((sum, item) => sum + item.added, 0);
+  const removed = changes.reduce((sum, item) => sum + item.removed, 0);
+  handle.summary.textContent = `${changes.length} file${changes.length === 1 ? "" : "s"} changed`;
+  handle.stats.replaceChildren(
+    el("span", "change-stat add", `+${added}`),
+    el("span", "change-stat del", `-${removed}`),
+  );
+
+  const pendingCount = changes.filter((item) => item.status === "pending").length;
+  const applied = changes.filter((item) => item.status === "applied").length;
+  const discarded = changes.filter((item) => item.status === "discarded").length;
+  const failed = changes.some((item) => item.status === "failed");
+  const showActions = pendingCount > 0;
+
+  // 每次收到宿主回传的新快照都恢复按钮：Keep / Undo 都可能分批生效。
+  handle.decided = false;
+  handle.keepBtn.classList.toggle("hidden", !showActions);
+  handle.undoBtn.classList.toggle("hidden", !showActions);
+  handle.keepBtn.disabled = false;
+  handle.undoBtn.disabled = false;
+
+  let statusText = "";
+  if (failed) statusText = "应用失败";
+  else if (showActions && handle.decided) statusText = "处理中…";
+  else if (showActions && discarded > 0) statusText = `已撤销 ${discarded} · 待审阅 ${pendingCount}`;
+  else if (showActions) statusText = "待审阅 · 可 Undo";
+  else if (discarded === changes.length) statusText = "已撤销";
+  else if (applied === changes.length) statusText = "已保留";
+  else if (applied > 0 && discarded > 0) statusText = `已保留 ${applied} · 已撤销 ${discarded}`;
+  handle.status.textContent = statusText;
+
+  handle.el.classList.toggle("pending", showActions);
+  handle.el.classList.toggle("applied", !showActions && applied > 0 && !failed);
+  handle.el.classList.toggle("discarded", !showActions && discarded === changes.length);
+
+  refreshChangesBar();
+  handle.list.replaceChildren(...changes.map(buildChangeRow));
+}
+
+/** 单条变更文件行：点击打开差异（卡片列表与输入框上方的待审阅条共用）。 */
+function buildChangeRow(change: FileChange): HTMLButtonElement {
+  const row = el("button", "change-file");
+  row.type = "button";
+  row.title = "打开差异";
+
+  const kindLabel = change.kind === "new" ? "新建" : change.kind === "deleted" ? "删除" : "修改";
+  row.append(el("span", `change-kind ${change.kind}`, kindLabel));
+  row.append(el("span", "change-path", change.path));
+  if (change.added > 0) row.append(el("span", "change-stat add", `+${change.added}`));
+  if (change.removed > 0) row.append(el("span", "change-stat del", `-${change.removed}`));
+  if (change.status === "failed") row.append(el("span", "change-file-status", "失败"));
+  else if (change.status === "discarded") row.append(el("span", "change-file-status", "已撤销"));
+
+  row.addEventListener("click", () => post({ type: "openChangeDiff", changeId: change.id }));
+  return row;
+}
+
+/** 输入框上方待审阅条里的文件清单是否展开。 */
+let changesBarExpanded = false;
+
+/**
+ * 输入框上方的待审阅条（对应 Copilot Chat 的 working set）：
+ * 把当前未 Keep / Undo 的变更固定在输入框上方，永远看得见，不会被消息流滚走。
+ * 点击「N files changed」在条内展开 / 折叠被修改的文件清单。
+ */
+function refreshChangesBar(): void {
+  let pending: ChangeCardHandle | undefined;
+  for (const handle of changeCards.values()) {
+    if (handle.changes.some((item) => item.status === "pending")) pending = handle;
+  }
+  if (!pending) {
+    changesBarExpanded = false;
+    changesBarEl.classList.add("hidden");
+    changesBarEl.replaceChildren();
+    return;
+  }
+
+  const changes = pending.changes;
+  const pendingChanges = changes.filter((item) => item.status === "pending");
+  const added = pendingChanges.reduce((sum, item) => sum + item.added, 0);
+  const removed = pendingChanges.reduce((sum, item) => sum + item.removed, 0);
+
+  const head = el("div", "changes-bar-head");
+  const summary = el("button", "change-btn link");
+  summary.type = "button";
+  summary.title = changesBarExpanded ? "折叠修改的文件" : "展开修改的文件";
+  summary.setAttribute("aria-expanded", String(changesBarExpanded));
+  summary.append(
+    el("span", `change-caret${changesBarExpanded ? "" : " collapsed"}`, "▾"),
+    el("span", "change-summary-text", `${pendingChanges.length} file${pendingChanges.length === 1 ? "" : "s"} changed`),
+  );
+  summary.addEventListener("click", () => {
+    changesBarExpanded = !changesBarExpanded;
+    refreshChangesBar();
+  });
+
+  const keepBtn = el("button", "change-btn keep", "Keep");
+  keepBtn.type = "button";
+  keepBtn.title = "保留这些修改（清除待审阅状态）";
+  const undoBtn = el("button", "change-btn undo", "Undo");
+  undoBtn.type = "button";
+  undoBtn.title = "撤销这些修改（恢复写入前的内容）";
+  keepBtn.disabled = pending.decided;
+  undoBtn.disabled = pending.decided;
+  keepBtn.addEventListener("click", () => pending.decide("keep"));
+  undoBtn.addEventListener("click", () => pending.decide("undo"));
+
+  const status = el("span", "change-status", pending.decided ? "处理中…" : "待审阅");
+
+  head.append(
+    summary,
+    el("span", "change-stat add", `+${added}`),
+    el("span", "change-stat del", `-${removed}`),
+    el("span", "change-spacer"),
+    status,
+    keepBtn,
+    undoBtn,
+  );
+
+  const children: HTMLElement[] = [head];
+  if (changesBarExpanded) {
+    const list = el("div", "changes-bar-list");
+    list.append(...pendingChanges.map(buildChangeRow));
+    children.push(list);
+  }
+
+  changesBarEl.replaceChildren(...children);
+  changesBarEl.classList.remove("hidden");
+}
+
+function applyChangeCard(event: ChatEvent): void {
+  const batchId = event.batchId ?? "";
+  const changes = event.changes ?? [];
+  if (!batchId) return;
+
+  const existing = changeCards.get(batchId);
+  if (changes.length === 0) {
+    // 空批次（例如批次内新建后又删除）：把卡片移掉。
+    if (existing) {
+      existing.el.remove();
+      changeCards.delete(batchId);
+    }
+    refreshChangesBar();
+    return;
+  }
+
+  let handle = existing;
+  if (!handle) {
+    // 只在首次出现时切分消息流；跨轮次的 Keep / Undo 更新原地改卡片，不打断当前流式输出。
+    if (turn) endText(turn);
+    handle = createChangeCard(batchId);
+    changeCards.set(batchId, handle);
+    append(handle.el);
+  }
+  updateChangeCard(handle, changes);
+}
+
+// ---------------------------------------------------------------- 事件分发
+
+function applyEvent(event: ChatEvent): void {
+  if (!turn) return;
+  const target = turn;
+
+  switch (event.kind) {
+    case "started": {
+      target.modelLabel = event.model ?? target.modelLabel;
+      for (const warning of event.warnings ?? []) appendNotice(`⚠️ ${warning}`, "warn");
+      setStatus("思考中…");
+      break;
+    }
+    case "reasoning": {
+      appendReasoning(target, event.text ?? "");
+      setStatus("思考中…");
+      break;
+    }
+    case "delta": {
+      appendDelta(target, event.text ?? "");
+      break;
+    }
+    case "llm.request": {
+      target.modelCalls += 1;
+      setStatus(`第 ${event.step ?? target.modelCalls} 次模型调用…`);
+      break;
+    }
+    case "tool_call": {
+      endText(target);
+      setStatus(`执行工具 ${event.name ?? ""}…`);
+      appendToolCall(target, event);
+      break;
+    }
+    case "tool_result": {
+      setStatus("正在处理工具结果…");
+      updateToolResult(target, event);
+      break;
+    }
+    case "file_changes": {
+      applyChangeCard(event);
+      break;
+    }
+    case "hook_result": {
+      const hookUsage = usageOfMeta(event.meta);
+      const used = hookUsage?.prompt || hookUsage?.completion || hookUsage?.total;
+      if (hookUsage && used) {
+        target.hookCalls += 1;
+        target.hookUsage.prompt += hookUsage.prompt ?? 0;
+        target.hookUsage.completion += hookUsage.completion ?? 0;
+        target.hookUsage.cached += hookUsage.cached ?? 0;
+      }
+      if (event.decision === "feedback" || event.decision === "block" || event.decision === "warn") {
+        endText(target);
+        const detail = event.summary ? `：${event.summary}` : "";
+        const tokens = hookUsage ? usageTokens(hookUsage) : "";
+        const cost = tokens ? `（${tokens}）` : "";
+        appendNotice(
+          `🪝 ${event.hook ?? "hook"} ${event.decision}${detail}${cost}`,
+          event.decision === "block" ? "error" : "hook",
+        );
+      }
+      break;
+    }
+    case "notice": {
+      endText(target);
+      appendNotice(event.text ?? "", "info");
+      break;
+    }
+    case "router_decision": {
+      if (event.selected?.length) target.routerSelected = event.selected;
+      break;
+    }
+    case "context_compacted": {
+      endText(target);
+      const counts =
+        typeof event.before === "number" && typeof event.after === "number"
+          ? `（${event.before} → ${event.after} 条）`
+          : "";
+      appendNotice(`🗜️ 上下文已压缩${counts}，粘性规则保留`, "info");
+      break;
+    }
+    case "task_wait": {
+      endText(target);
+      const pending = event.pending ?? [];
+      const minutes = event.timeoutS ? `（最多 ${Math.round(event.timeoutS / 60)} 分钟）` : "";
+      const names = pending.map(
+        (item) => `- \`task:${String(item["taskId"] ?? "")}\` ${String(item["label"] ?? "")}`,
+      );
+      const text = `⏳ 等待 ${pending.length} 个后台任务${minutes}${names.length ? `\n\n${names.join("\n")}` : ""}`;
+      appendNotice(text, "info", { cancelAction: true });
+      break;
+    }
+    case "task_wake":
+    case "task_done": {
+      const tasks: Array<Record<string, unknown>> =
+        event.tasks ?? (event.taskId ? [event as unknown as Record<string, unknown>] : []);
+      for (const item of tasks) {
+        const id = String(item["taskId"] ?? "");
+        if (!id || target.shownTasks.has(id)) continue;
+        target.shownTasks.add(id);
+        appendTask(item);
+      }
+      break;
+    }
+    case "blocked": {
+      endText(target);
+      appendNotice(`⛔ ${event.hook ?? "hook"}：${event.message ?? ""}`, "error");
+      break;
+    }
+    case "error": {
+      endText(target);
+      appendNotice(`❌ ${event.message ?? "未知错误"}`, "error");
+      break;
+    }
+    case "done": {
+      if (event.model) target.modelLabel = event.model;
+      target.done = true;
+      endText(target);
+      appendFooter(target, event);
+      setStatus(null);
+      setRunning(false);
+      break;
+    }
+    default:
+      // llm.response 等内部事件不直接渲染
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- 会话列表 / 附件 / 上下文补全
+
+function formatRelativeTime(ms?: number): string {
+  if (!ms) return "";
+  const diff = Date.now() - ms;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.max(1, Math.round(diff / 60_000))} 分钟前`;
+  if (diff < 86_400_000) return `${Math.max(1, Math.round(diff / 3_600_000))} 小时前`;
+  const date = new Date(ms);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+function renderSessionTitle(): void {
+  const title = sessionTitle || DEFAULT_SESSION_TITLE;
+  sessionTitleBtn.textContent = title;
+  sessionTitleBtn.title = `当前会话：${title}（点击打开会话列表）`;
+}
+
+function closeSessionsPanel(): void {
+  sessionsPanelEl.classList.add("hidden");
+}
+
+function renderSessions(): void {
+  sessionsListEl.replaceChildren();
+  if (sessions.length === 0) {
+    sessionsListEl.append(el("div", "sessions-empty", "还没有会话，发送一条消息即可创建。"));
+    return;
+  }
+  for (const session of sessions) {
+    const row = el(
+      "div",
+      `session-item${session.conversationId === activeSessionId ? " active" : ""}`,
+    );
+    const main = el("button", "session-main");
+    main.type = "button";
+    main.title = session.preview || session.title;
+    const titleRow = el("div", "session-title-row");
+    if (session.running) titleRow.append(el("span", "session-running", "●"));
+    if (renamingSessionId === session.conversationId) {
+      const input = document.createElement("input");
+      input.className = "session-rename-input";
+      input.value = session.title;
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const value = input.value.trim();
+          if (value) {
+            post({ type: "renameSession", conversationId: session.conversationId, title: value });
+          }
+          renamingSessionId = "";
+          renderSessions();
+        } else if (event.key === "Escape") {
+          renamingSessionId = "";
+          renderSessions();
+        }
+      });
+      input.addEventListener("blur", () => {
+        if (renamingSessionId !== session.conversationId) return;
+        const value = input.value.trim();
+        if (value && value !== session.title) {
+          post({ type: "renameSession", conversationId: session.conversationId, title: value });
+        }
+        renamingSessionId = "";
+        renderSessions();
+      });
+      titleRow.append(input);
+      queueMicrotask(() => {
+        input.focus();
+        input.select();
+      });
+    } else {
+      titleRow.append(el("span", "session-title", session.title || DEFAULT_SESSION_TITLE));
+    }
+    const metaBits: string[] = [];
+    if (typeof session.turnCount === "number" && session.turnCount > 0) {
+      metaBits.push(`${session.turnCount} 轮`);
+    }
+    if (session.running) metaBits.push("运行中");
+    const when = formatRelativeTime(session.updatedMs);
+    if (when) metaBits.push(when);
+    main.append(titleRow, el("div", "session-meta", metaBits.join(" · ")));
+    if (session.preview) {
+      main.append(el("div", "session-preview", truncate(session.preview, 80)));
+    }
+    main.addEventListener("click", () => {
+      closeSessionsPanel();
+      post({ type: "switchSession", conversationId: session.conversationId });
+    });
+
+    const actions = el("div", "session-actions");
+    const renameBtn = el("button", "icon-btn session-action", "✎");
+    renameBtn.type = "button";
+    renameBtn.title = "重命名";
+    renameBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      renamingSessionId = session.conversationId;
+      pendingDeleteId = "";
+      renderSessions();
+    });
+    const deleting = pendingDeleteId === session.conversationId;
+    const deleteBtn = el("button", `icon-btn session-action${deleting ? " danger" : ""}`, deleting ? "确认删除" : "🗑");
+    deleteBtn.type = "button";
+    deleteBtn.title = "删除会话";
+    deleteBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (pendingDeleteId === session.conversationId) {
+        if (pendingDeleteTimer) window.clearTimeout(pendingDeleteTimer);
+        pendingDeleteId = "";
+        post({ type: "deleteSession", conversationId: session.conversationId });
+        renderSessions();
+        return;
+      }
+      pendingDeleteId = session.conversationId;
+      if (pendingDeleteTimer) window.clearTimeout(pendingDeleteTimer);
+      pendingDeleteTimer = window.setTimeout(() => {
+        pendingDeleteId = "";
+        renderSessions();
+      }, 3000);
+      renderSessions();
+    });
+    actions.append(renameBtn, deleteBtn);
+    row.append(main, actions);
+    sessionsListEl.append(row);
+  }
+}
+
+function applySessions(incoming: SessionSummary[], activeId: string): void {
+  sessions = incoming;
+  if (activeId) activeSessionId = activeId;
+  const active = sessions.find((item) => item.conversationId === activeSessionId);
+  if (active?.title) sessionTitle = active.title;
+  renderSessions();
+  renderSessionTitle();
+}
+
+function renderPendingAttachments(): void {
+  if (pendingAttachments.length === 0) {
+    attachmentsBarEl.classList.add("hidden");
+    attachmentsBarEl.replaceChildren();
+    return;
+  }
+  attachmentsBarEl.replaceChildren();
+  pendingAttachments.forEach((item, index) => {
+    const chip = el("div", "attachment-chip");
+    if (item.kind === "image" && item.dataUrl) {
+      const image = document.createElement("img");
+      image.src = item.dataUrl;
+      image.className = "attachment-thumb";
+      image.alt = item.name ?? "image";
+      chip.append(image);
+    }
+    chip.append(el("span", "attachment-name", attachmentLabel(item)));
+    const remove = el("button", "attachment-remove", "×");
+    remove.type = "button";
+    remove.title = "移除附件";
+    remove.addEventListener("click", () => {
+      pendingAttachments.splice(index, 1);
+      renderPendingAttachments();
+    });
+    chip.append(remove);
+    attachmentsBarEl.append(chip);
+  });
+  attachmentsBarEl.classList.remove("hidden");
+}
+
+function currentHashToken(): { query: string; start: number; end: number } | undefined {
+  const position = inputEl.selectionStart ?? inputEl.value.length;
+  const before = inputEl.value.slice(0, position);
+  const match = /(?:^|\s)#([^\s#]*)$/.exec(before);
+  if (!match) return undefined;
+  const query = match[1] ?? "";
+  return { query, start: position - query.length - 1, end: position };
+}
+
+function hideContextMenu(): void {
+  contextItems = [];
+  contextIndex = -1;
+  contextTokenRange = undefined;
+  contextMenuEl.classList.add("hidden");
+  contextMenuEl.replaceChildren();
+}
+
+function showContextMenu(items: Array<{ path: string; label: string }>): void {
+  contextItems = items;
+  contextIndex = items.length > 0 ? 0 : -1;
+  contextMenuEl.replaceChildren();
+  if (items.length === 0) {
+    contextMenuEl.classList.add("hidden");
+    return;
+  }
+  items.forEach((item, index) => {
+    const row = el("button", `context-item${index === 0 ? " active" : ""}`);
+    row.type = "button";
+    row.append(
+      el("span", "context-item-path", `#${item.path}`),
+      el("span", "context-item-label", item.label === item.path ? "" : item.label),
+    );
+    row.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      chooseContext(index);
+    });
+    contextMenuEl.append(row);
+  });
+  contextMenuEl.classList.remove("hidden");
+}
+
+function chooseContext(index: number): void {
+  const item = contextItems[index];
+  if (!item) return;
+  const insert = `#${item.path} `;
+  const range = contextTokenRange;
+  if (range) {
+    inputEl.value = inputEl.value.slice(0, range.start) + insert + inputEl.value.slice(range.end);
+    const caret = range.start + insert.length;
+    inputEl.selectionStart = inputEl.selectionEnd = caret;
+  } else {
+    inputEl.value = `${inputEl.value}${insert}`;
+  }
+  hideContextMenu();
+  autosize();
+  inputEl.focus();
+}
+
+function moveContext(delta: number): void {
+  if (contextItems.length === 0) return;
+  contextIndex = (contextIndex + delta + contextItems.length) % contextItems.length;
+  const rows = contextMenuEl.querySelectorAll(".context-item");
+  rows.forEach((row, index) => row.classList.toggle("active", index === contextIndex));
+  (rows[contextIndex] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+}
+
+function maybeSuggestContext(): void {
+  const token = currentHashToken();
+  if (!token) {
+    hideContextMenu();
+    return;
+  }
+  const requestId = String(++contextRequestSeq);
+  contextTokenRange = { start: token.start, end: token.end };
+  post({ type: "contextSuggest", requestId, query: token.query });
+}
+
+// ---------------------------------------------------------------- 初始化 / 重放
+
+function renderTurn(record: TurnRecord): void {
+  startTurn(record.prompt, record.attachments);
+  for (const event of record.events) applyEvent(event);
+}
+
+function applyInit(message: Extract<HostMessage, { type: "init" }>): void {
+  messagesEl.innerHTML = "";
+  turn = undefined;
+  changeCards.clear();
+  refreshChangesBar();
+  updateUiState(message);
+  activeSessionId = message.conversationId;
+  sessionTitle = message.title || DEFAULT_SESSION_TITLE;
+  sessions = message.sessions ?? [];
+  renamingSessionId = "";
+  pendingDeleteId = "";
+  renderSessions();
+  renderSessionTitle();
+  for (const record of message.turns) renderTurn(record);
+  setRunning(message.running);
+  setStatus(message.running ? "运行中…" : null);
+  if (message.turns.length === 0) showEmpty();
+  scrollToBottom(true);
+}
+
+function applyReset(message: Extract<HostMessage, { type: "reset" }>): void {
+  turn = undefined;
+  changeCards.clear();
+  refreshChangesBar();
+  setRunning(false);
+  setStatus(null);
+  updateUiState(message);
+  activeSessionId = message.conversationId;
+  if (message.title) sessionTitle = message.title;
+  renderSessionTitle();
+  showEmpty();
+  autoScroll = true;
+  inputEl.focus();
+}
+
+window.addEventListener("message", (event: MessageEvent) => {
+  const message = event.data as HostMessage | undefined;
+  if (!message || typeof message !== "object") return;
+  switch (message.type) {
+    case "init":
+      applyInit(message);
+      break;
+    case "config":
+      updateUiState(message);
+      break;
+    case "sessions":
+      applySessions(message.sessions, message.activeConversationId);
+      break;
+    case "contextSuggestions":
+      if (message.requestId === String(contextRequestSeq)) {
+        showContextMenu(message.items ?? []);
+      }
+      break;
+    case "turnStart":
+      startTurn(message.prompt, message.attachments);
+      autoScroll = true;
+      scrollToBottom(true);
+      break;
+    case "event":
+      applyEvent(message.event);
+      break;
+    case "reset":
+      applyReset(message);
+      break;
+    case "notice":
+      appendNotice(message.text, message.tone ?? "info");
+      break;
+  }
+});
+
+// ---------------------------------------------------------------- 输入 / 按钮
+
+function autosize(): void {
+  inputEl.style.height = "auto";
+  inputEl.style.height = `${Math.min(inputEl.scrollHeight, 200)}px`;
+}
+
+function submit(): void {
+  const text = inputEl.value.trim();
+  if ((!text && pendingAttachments.length === 0) || running) return;
+  hideContextMenu();
+  const attachments = pendingAttachments.slice();
+  inputEl.value = "";
+  pendingAttachments = [];
+  renderPendingAttachments();
+  autosize();
+  autoScroll = true;
+  post({ type: "send", text, attachments });
+  inputEl.focus();
+}
+
+composerEl.addEventListener("submit", (event) => {
+  event.preventDefault();
+  submit();
+});
+
+inputEl.addEventListener("keydown", (event) => {
+  if (!contextMenuEl.classList.contains("hidden") && contextItems.length > 0) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveContext(1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveContext(-1);
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      chooseContext(contextIndex);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      hideContextMenu();
+      return;
+    }
+  }
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    submit();
+  }
+});
+
+inputEl.addEventListener("input", () => {
+  autosize();
+  maybeSuggestContext();
+});
+
+// 粘贴图片（截图 / 剪贴板图片）：转成 data URL 作为图片附件。
+inputEl.addEventListener("paste", (event) => {
+  const data = event.clipboardData;
+  if (!data) return;
+  const files: File[] = [];
+  for (let index = 0; index < data.items.length; index += 1) {
+    const item = data.items[index];
+    if (!item || !item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  if (files.length === 0) return;
+  event.preventDefault();
+  files.forEach((file, index) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      const extension = (file.type.split("/")[1] ?? "png")
+        .replace("+xml", "")
+        .replace("jpeg", "jpg");
+      const name =
+        file.name && file.name !== "image.png"
+          ? file.name
+          : `pasted-${Date.now()}-${index + 1}.${extension}`;
+      pendingAttachments.push({ kind: "image", name, mimeType: file.type, dataUrl });
+      renderPendingAttachments();
+    };
+    reader.readAsDataURL(file);
+  });
+});
+
+stopBtn.addEventListener("click", () => post({ type: "cancel" }));
+
+newBtn.addEventListener("click", () => {
+  closeSessionsPanel();
+  post({ type: "newConversation" });
+});
+
+function toggleSessionsPanel(): void {
+  sessionsPanelEl.classList.toggle("hidden");
+  if (!sessionsPanelEl.classList.contains("hidden")) renderSessions();
+}
+
+sessionsBtn.addEventListener("click", toggleSessionsPanel);
+sessionTitleBtn.addEventListener("click", toggleSessionsPanel);
+sessionsCloseBtn.addEventListener("click", closeSessionsPanel);
+
+bannerBtn.addEventListener("click", () => {
+  post({ type: "command", name: "promptbookCopilot.setApiKey" });
+});
+
+// 代码块复制、外链打开（事件委托）
+messagesEl.addEventListener("click", (event) => {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+
+  const copyBtn = target.closest("[data-copy]") as HTMLButtonElement | null;
+  if (copyBtn) {
+    const block = copyBtn.closest(".code-block");
+    const code = block?.querySelector("pre code");
+    const text = code?.textContent ?? "";
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        copyBtn.textContent = "已复制";
+        window.setTimeout(() => {
+          copyBtn.textContent = "复制";
+        }, 1200);
+      })
+      .catch(() => {
+        copyBtn.textContent = "复制失败";
+      });
+    return;
+  }
+
+  const anchor = target.closest("a[href]") as HTMLAnchorElement | null;
+  if (anchor) {
+    event.preventDefault();
+    post({ type: "openExternal", url: anchor.getAttribute("href") ?? "" });
+  }
+});
+
+// 启动：先显示空状态，再向扩展要完整会话状态
+renderSessionTitle();
+renderPendingAttachments();
+showEmpty();
+post({ type: "ready" });
+inputEl.focus();

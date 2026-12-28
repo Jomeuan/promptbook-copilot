@@ -1,0 +1,10 @@
+{
+  "name": "markdown-format",
+  "events": ["post-tool"],
+  "matcher": { "tool": ["write_file"], "path": ["**/*.md"] },
+  "command": ["node", "${HOOK_DIR}/scripts/lint.mjs"],
+  "timeoutMs": 30000,
+  "blocking": true,
+  "onFailure": "feedback",
+  "priority": 60
+}

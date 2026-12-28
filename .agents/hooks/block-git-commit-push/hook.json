@@ -1,0 +1,10 @@
+{
+  "name": "block-git-commit-push",
+  "events": ["pre-tool"],
+  "matcher": { "tool": ["safe_run_command", "run_in_background"] },
+  "command": ["python", "${HOOK_DIR}/scripts/check.py"],
+  "timeoutMs": 5000,
+  "blocking": true,
+  "onFailure": "feedback",
+  "priority": 85
+}

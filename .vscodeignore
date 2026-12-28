@@ -1,0 +1,28 @@
+**
+!package.json
+!readme.md
+!out/extension.js
+!out/extension.js.map
+!out/webview.js
+!out/webview.js.map
+!out/dev-mcp.mjs
+!out/dev-mcp.mjs.map
+!media/**
+!core/pyproject.toml
+# vsce 会把所有 `!` 规则单独合进 negate 列表（忽略顺序），所以不能写
+# `!core/src/promptbook_copilot/**` 再靠后续规则排除 pycache：
+# 那样 `**` 会重新纳入 __pycache__/*.pyc。这里只按 .py 后缀精确放行。
+!core/src/promptbook_copilot/**/*.py
+# 不能写 `!.agents/**`：negate 忽略顺序，`.agents/logs/`（会话日志，可能上百 MB）会一起打进包。
+# 也不能只按子目录写 `!.agents/hooks/**`：`**` 会带上 hooks 里的 scripts/__pycache__/*.pyc。
+# 按「子目录 + 文件类型」逐条精确放行，只带 agent / instruction / skill / hook / mcp 的约定文件。
+!.agents/agents/*.md
+!.agents/agents/*.json
+!.agents/instructions/*.md
+!.agents/skills/**/*.md
+!.agents/hooks/*/hook.json
+!.agents/hooks/*/scripts/*.py
+!.agents/hooks/*/scripts/*.mjs
+!.agents/hooks/*/scripts/*.md
+!.agents/mcp/*.json
+!.agents/mcp.json
