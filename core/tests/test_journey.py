@@ -408,6 +408,56 @@ def test_compact_drops_orphan_tool_messages() -> None:
     assert "t2" in ids
 
 
+def test_compact_keeps_invalid_tool_call_pair() -> None:
+    """invalid_tool_calls 也是 assistant 声明过的 call：报错 ToolMessage 不能当孤儿删。"""
+    messages: list[AnyMessage] = [
+        HumanMessage(content="任务", id="u1"),
+        AIMessage(
+            content="",
+            id="a1",
+            invalid_tool_calls=[
+                {
+                    "name": "write_file",
+                    "args": "{bad json",
+                    "id": "c2",
+                    "error": "参数不是合法 JSON 对象",
+                    "type": "invalid_tool_call",
+                }
+            ],
+        ),
+        ToolMessage(
+            content="错误：工具参数无法解析",
+            tool_call_id="c2",
+            name="write_file",
+            status="error",
+            id="t1",
+        ),
+    ]
+
+    out = compact(messages, run_id="r1", turn_id="t1")
+
+    assert [message.id for message in out] == ["u1", "a1", "t1"]
+
+
+def test_call_ids_include_invalid_tool_calls() -> None:
+    from promptbook_copilot.store.journey import _call_ids
+
+    message = AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {
+                "name": "write_file",
+                "args": "{bad",
+                "id": "c2",
+                "error": "x",
+                "type": "invalid_tool_call",
+            }
+        ],
+    )
+
+    assert _call_ids(message) == {"c2"}
+
+
 def test_compact_budget_trims_oldest_units_but_keeps_last() -> None:
     messages: list[AnyMessage] = [
         HumanMessage(content="[instruction:python] 规则", id="i1"),

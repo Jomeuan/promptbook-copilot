@@ -978,6 +978,76 @@ def test_message_roundtrip_preserves_tool_calls() -> None:
     ]
 
 
+def test_message_roundtrip_preserves_invalid_tool_calls() -> None:
+    from promptbook_copilot.agent import _to_message, messages_to_payloads
+
+    original = AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {
+                "name": "write_file",
+                "args": "{bad",
+                "id": "c2",
+                "error": "x",
+                "type": "invalid_tool_call",
+            }
+        ],
+    )
+    payload = messages_to_payloads([original])
+    restored = _to_message(payload[0])
+
+    assert getattr(restored, "invalid_tool_calls", None) == [
+        {
+            "name": "write_file",
+            "args": "{bad",
+            "id": "c2",
+            "error": "x",
+            "type": "invalid_tool_call",
+        }
+    ]
+
+
+def test_message_fingerprint_distinguishes_invalid_tool_calls() -> None:
+    from promptbook_copilot.agent import _message_fingerprint
+
+    with_bad = AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {
+                "name": "write_file",
+                "args": "{bad",
+                "id": "c2",
+                "error": "x",
+                "type": "invalid_tool_call",
+            }
+        ],
+    )
+    plain = AIMessage(content="")
+
+    assert _message_fingerprint(with_bad) != _message_fingerprint(plain)
+
+
+def test_message_payload_includes_invalid_tool_calls() -> None:
+    from promptbook_copilot.agent import _message_payload
+
+    message = AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {
+                "name": "write_file",
+                "args": "{bad",
+                "id": "c2",
+                "error": "x",
+                "type": "invalid_tool_call",
+            }
+        ],
+    )
+
+    assert _message_payload(message)["invalid_tool_calls"] == [
+        {"id": "c2", "name": "write_file", "args": "{bad", "error": "x"}
+    ]
+
+
 async def test_agent_parks_and_wakes_on_background_task() -> None:
     """模型说完了但后台任务还在跑：park → 任务完成 → 同一轮继续。"""
     notifier = Notifier(max_pending=4, max_wallclock_s=60)

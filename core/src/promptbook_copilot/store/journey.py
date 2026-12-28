@@ -530,27 +530,30 @@ def _units(messages: Sequence[AnyMessage]) -> list[list[AnyMessage]]:
 
 
 def _sanitize_orphans(messages: Iterable[AnyMessage]) -> list[AnyMessage]:
-    """丢掉孤立 ToolMessage（对应的 tool_call 已被压缩掉）。"""
+    """丢掉孤立 ToolMessage（对应的 tool_call 已被压缩掉）。
+
+    `invalid_tool_calls` 同样是 assistant 声明过的 call：参数解析失败时模型
+    仍会拿到一条报错 ToolMessage，必须按同一 call id 配对保留。
+    """
     known: set[str] = set()
     kept: list[AnyMessage] = []
     for message in messages:
-        call_id = str(getattr(message, "tool_call_id", "") or "")
         if str(getattr(message, "type", "")) == "tool":
+            call_id = str(getattr(message, "tool_call_id", "") or "")
             if call_id and call_id not in known:
                 continue
             kept.append(message)
             continue
-        for call in getattr(message, "tool_calls", None) or []:
-            identifier = str(call.get("id") or "")
-            if identifier:
-                known.add(identifier)
+        known |= _call_ids(message)
         kept.append(message)
     return kept
 
 
 def _message_tokens(message: AnyMessage) -> int:
     total = estimate_tokens(_content_of(message))
-    calls = getattr(message, "tool_calls", None) or []
+    calls = list(getattr(message, "tool_calls", None) or []) + list(
+        getattr(message, "invalid_tool_calls", None) or []
+    )
     if calls:
         try:
             total += estimate_tokens(json.dumps(calls, ensure_ascii=False, default=str))
@@ -597,11 +600,13 @@ def _trim_to_budget(
 
 
 def _call_ids(message: AnyMessage) -> set[str]:
+    """assistant 声明的全部 call id（含参数解析失败的 invalid_tool_calls）。"""
     out: set[str] = set()
-    for call in getattr(message, "tool_calls", None) or []:
-        identifier = str(call.get("id") or "")
-        if identifier:
-            out.add(identifier)
+    for field in ("tool_calls", "invalid_tool_calls"):
+        for call in getattr(message, field, None) or []:
+            identifier = str(call.get("id") or "")
+            if identifier:
+                out.add(identifier)
     return out
 
 
@@ -633,7 +638,10 @@ def _folded_digests(
         first = unit[0]
         calls = {
             str(call.get("id") or ""): call
-            for call in (getattr(first, "tool_calls", None) or [])
+            for call in (
+                list(getattr(first, "tool_calls", None) or [])
+                + list(getattr(first, "invalid_tool_calls", None) or [])
+            )
         }
         for message in unit[1:]:
             call_id = str(getattr(message, "tool_call_id", "") or "")

@@ -95,6 +95,10 @@ def _render_full_message(label: str, message: Any, lines: list[str]) -> None:
     if tool_calls:
         rendered = json.dumps(tool_calls, ensure_ascii=False, indent=2, default=str)
         lines.extend(["tool_calls：", "", _fence(rendered), ""])
+    invalid_tool_calls = message.get("invalid_tool_calls") or []
+    if invalid_tool_calls:
+        rendered = json.dumps(invalid_tool_calls, ensure_ascii=False, indent=2, default=str)
+        lines.extend(["invalid_tool_calls：", "", _fence(rendered), ""])
 
 
 def _render_compaction_event(
@@ -505,6 +509,10 @@ def render_transcript(
             if tool_calls:
                 rendered = json.dumps(tool_calls, ensure_ascii=False, indent=2)
                 lines.extend(["tool_calls：", "", _fence(rendered), ""])
+            invalid_tool_calls = message.get("invalid_tool_calls") or []
+            if invalid_tool_calls:
+                rendered = json.dumps(invalid_tool_calls, ensure_ascii=False, indent=2)
+                lines.extend(["invalid_tool_calls：", "", _fence(rendered), ""])
         prev_messages = messages
         prev_kernel = kernel_messages
         prev_system = system_text

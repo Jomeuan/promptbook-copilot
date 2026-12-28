@@ -138,10 +138,19 @@ def _message_fingerprint(message: AnyMessage) -> tuple[Any, ...]:
         )
         for call in (getattr(message, "tool_calls", None) or [])
     )
+    invalid_calls = tuple(
+        (
+            str(call.get("id") or ""),
+            str(call.get("name") or ""),
+            str(call.get("args") or ""),
+        )
+        for call in (getattr(message, "invalid_tool_calls", None) or [])
+    )
     return (
         str(getattr(message, "type", "")),
         _text_of(getattr(message, "content", "")),
         calls,
+        invalid_calls,
         str(getattr(message, "tool_call_id", "") or ""),
         str(getattr(message, "name", "") or ""),
     )
@@ -238,6 +247,24 @@ def _to_message(item: dict[str, Any]) -> AnyMessage:
                         "type": "tool_call",
                     }
                 )
+        invalid = item.get("invalid_tool_calls")
+        invalid_tool_calls = []
+        if isinstance(invalid, list):
+            for call in invalid:
+                if not isinstance(call, dict):
+                    continue
+                name = str(call.get("name") or "")
+                if not name:
+                    continue
+                invalid_tool_calls.append(
+                    {
+                        "name": name,
+                        "args": str(call.get("args") or ""),
+                        "id": str(call.get("id") or ""),
+                        "error": str(call.get("error") or ""),
+                        "type": "invalid_tool_call",
+                    }
+                )
         reasoning = item.get("reasoning_content")
         additional_kwargs = (
             {"reasoning_content": str(reasoning)}
@@ -245,7 +272,10 @@ def _to_message(item: dict[str, Any]) -> AnyMessage:
             else {}
         )
         return AIMessage(
-            content=content, tool_calls=tool_calls, additional_kwargs=additional_kwargs
+            content=content,
+            tool_calls=tool_calls,
+            invalid_tool_calls=invalid_tool_calls,
+            additional_kwargs=additional_kwargs,
         )
     if role == "system":
         return SystemMessage(content=content)
@@ -298,6 +328,17 @@ def _message_payload(message: AnyMessage) -> dict[str, Any]:
                 "args": call.get("args") if isinstance(call.get("args"), dict) else {},
             }
             for call in tool_calls
+        ]
+    invalid_tool_calls = getattr(message, "invalid_tool_calls", None) or []
+    if invalid_tool_calls:
+        payload["invalid_tool_calls"] = [
+            {
+                "id": str(call.get("id") or ""),
+                "name": str(call.get("name") or ""),
+                "args": str(call.get("args") or ""),
+                "error": str(call.get("error") or ""),
+            }
+            for call in invalid_tool_calls
         ]
     if role == "assistant":
         reasoning = (getattr(message, "additional_kwargs", None) or {}).get(
