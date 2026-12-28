@@ -337,6 +337,7 @@ node esbuild.mjs
 | `npm run watch` | 监听构建（F5 配合用） |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run test:core` | 内核 pytest |
+| `npm run test:host` | 宿主侧 `node:test`（如 Windows 输出解码） |
 
 #### 启动与验证
 
@@ -387,6 +388,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"hello","params":{}}' \
 | 只给 Python | `setx PYTHONUTF8 1`（或 `scripts/enable-windows-utf8.ps1`） | 用户环境变量，新开终端 / 进程生效，最安全 |
 | 整个系统 | 设置 → 时间和语言 → 语言和区域 → 管理语言设置 → 更改系统区域设置 → 勾「Beta: 使用 Unicode UTF-8 提供全球语言支持」→ 重启（等价 ACP/OEMCP=65001） | 老 Win32 程序可能乱码，慎用 |
 | 单个终端 | `chcp 65001` | 只对当前会话有效 |
+
+**命令输出的解码**：`safe_run_command` 在无 Shell Integration 时走 `spawn` 兜底，读子进程输出不能再 `Buffer.toString()`（默认按 UTF-8 解）——Windows 的 cmd.exe / 控制台程序输出的是系统 OEM 代码页（中文 Windows = 936/GBK），会乱码。`src/rpc/outputEncoding.ts` 用 `chcp` 探测一次 OEM 代码页（缓存），`TextDecoder` 按该代码页流式解码（非 Windows 一律 UTF-8），`run_in_background` 的日志也走它。另外 cmd.exe 没有 Shell Integration，直接走 spawn，不再白等 2.5 秒超时（也少建一个终端）。
 
 ---
 

@@ -6,6 +6,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 
 import type { FileChange, FileChangeKind, FileChangeStatus } from "../chat/protocol";
+import { createOutputDecoder } from "./outputEncoding";
 import type { RpcPeer } from "./peer";
 
 interface Proposal {
@@ -693,6 +694,12 @@ function normalizeCommandLine(text: string): string {
   return text.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
 }
 
+/** VS Code 的 Shell Integration 不支持 cmd.exe；这类 shell 直接走 spawn，不必白等 2.5 秒超时。 */
+function isCmdShell(shellPath: string): boolean {
+  const name = path.basename(shellPath).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
+  return name === "cmd";
+}
+
 /** 优先用 Shell Integration（用户能看到、能接管、能 Ctrl-C）；不可用时降级到 spawn。 */
 async function runInTerminal(
   conversationId: string,
@@ -701,17 +708,25 @@ async function runInTerminal(
   log: vscode.LogOutputChannel,
 ): Promise<{ exitCode: number | null; output: string; interrupted?: boolean }> {
   const key = terminalKey(conversationId);
+  const shellPath =
+    vscode.env.shell || process.env["SHELL"] || (process.platform === "win32" ? process.env["ComSpec"] ?? "cmd.exe" : "/bin/sh");
+
+  // cmd.exe 没有 Shell Integration（VS Code 只给 bash / zsh / fish / PowerShell 注入）：
+  // 走 waitForIntegration 只会白等 2.5 秒再降级，还先建后毁一个终端。直接走 spawn。
+  if (isCmdShell(shellPath)) {
+    return runWithSpawn(command, cwd);
+  }
+
   const terminal = getSessionTerminal(conversationId, cwd);
 
   const integration = await waitForIntegration(terminal, 2500);
   if (!integration) {
-    log.warn("该终端没有 Shell Integration，降级到后台进程");
+    log.warn(`该终端没有 Shell Integration（shell=${shellPath}），降级到后台进程`);
     terminal.dispose();
     sessionTerminals.delete(key);
     return runWithSpawn(command, cwd);
   }
 
-  const shellPath = vscode.env.shell || process.env["SHELL"] || "/bin/sh";
   const wireCommand = toSingleLineCommand(command, shellPath);
 
   return new Promise((resolve, reject) => {
@@ -894,9 +909,13 @@ async function runInBackgroundTask(
       sink = createWriteStream(logPath, { flags: "w" });
     }
 
-    const shellPath = vscode.env.shell || process.env["SHELL"] || "/bin/sh";
+    const shellPath = vscode.env.shell || process.env["SHELL"] || (process.platform === "win32" ? process.env["ComSpec"] ?? "cmd.exe" : "/bin/sh");
     log.info(`后台任务启动（独立进程组）：${taskId} ← ${command}`);
-    const child = spawn(shellPath, ["-c", shellScript(command, shellPath)], {
+    // cmd.exe 不认 `-c`（是 /c）；其他 shell 用 -c。
+    const shellArgs = isCmdShell(shellPath)
+      ? ["/d", "/s", "/c", shellScript(command, shellPath)]
+      : ["-c", shellScript(command, shellPath)];
+    const child = spawn(shellPath, shellArgs, {
       cwd,
       // 自成进程组：既不抢会话终端，也让 `kill(-pid)` 能收掉整棵子树。
       detached: true,
@@ -920,8 +939,10 @@ async function runInBackgroundTask(
     };
     backgroundExecutions.set(taskId, { kill });
 
+    // Windows 上只有 cmd.exe 的输出是 OEM 代码页（中文 936 = GBK）；PowerShell 等 shell 输出 UTF-8。
+    const decoder = isCmdShell(shellPath) ? createOutputDecoder() : createOutputDecoder("utf-8");
     const onData = (chunk: Buffer): void => {
-      const text = chunk.toString();
+      const text = decoder.write(chunk);
       if (SHELL_NOISE.test(text)) {
         // 只过滤噪声行，其余原样保留
         const kept = text
@@ -944,6 +965,8 @@ async function runInBackgroundTask(
     });
 
     child.on("close", (code, signal) => {
+      const flushed = decoder.end();
+      if (flushed) append(flushed);
       const exitCode = code ?? (signal ? 128 + (signalNumber(signal) || 15) : null);
       log.info(`后台任务结束：${taskId} exit=${exitCode ?? "-"} signal=${signal ?? "-"}`);
       report(exitCode, signal ? `被信号 ${signal} 终止` : "");
@@ -989,13 +1012,16 @@ function runWithSpawn(
   return new Promise((resolve) => {
     const child = spawn(command, { cwd, shell: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
+    // Windows 上 cmd.exe 的输出是 OEM 代码页（中文 936 = GBK），不是 UTF-8：
+    // 直接 chunk.toString() 会乱码，统一走按代码页的流式解码器。
+    const decoder = createOutputDecoder();
     const cap = (chunk: Buffer): void => {
-      output += chunk.toString();
+      output += decoder.write(chunk);
       if (output.length > 200_000) output = output.slice(-200_000);
     };
     child.stdout.on("data", cap);
     child.stderr.on("data", cap);
     child.on("error", (error) => resolve({ exitCode: -1, output: `${output}\n${error.message}` }));
-    child.on("close", (code) => resolve({ exitCode: code, output }));
+    child.on("close", (code) => resolve({ exitCode: code, output: output + decoder.end() }));
   });
 }

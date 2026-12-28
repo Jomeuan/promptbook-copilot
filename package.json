@@ -249,6 +249,7 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run build",
     "test:core": ".venv/bin/python -m pytest -q",
+    "test:host": "node --import tsx --test src/rpc/outputEncoding.test.ts",
     "e2e": ".venv/bin/python scripts/e2e.py",
     "dev:mcp": "tsx tools/dev-mcp/src/index.ts"
   },
