@@ -160,7 +160,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       <header class="topbar">
         <div class="brand">
           <span id="statusDot" class="dot" title="内核状态"></span>
-          <span class="brand-name">Promptbook</span>
           <button id="sessionTitleBtn" class="session-title" type="button" title="切换 / 管理会话"></button>
         </div>
         <div class="actions">
