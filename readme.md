@@ -127,7 +127,7 @@ promptbook-copilot/
 │   └── tests/
 ├── tools/dev-mcp/              # 开发用 MCP server（构建/驱动内核/读日志）
 ├── scripts/setup.sh            # 一次性装好 venv + 依赖 + 构建 + 单测
-├── .vscode/                    # mcp.json / launch.json / tasks.json
+├── .vscode/                    # launch.json / settings.json / tasks.json
 └── media/                     # 图标、webview 静态资源
 ```
 
@@ -220,7 +220,7 @@ class Tool(Protocol):
     async def run(self, args: dict, ctx: Context) -> ToolResult: ...
 ```
 
-- **MCP 配置沿用 VS Code 的 `mcp.json` 键位**（`servers`），直接少一套心智负担；工作区优先读 `.agents/mcp.json` 与 `.agents/mcp/*.json`（同名 server 覆盖），再兼容 `.vscode/mcp.json`。MCP 工具注册为 `mcp__<server>__<tool>`，归 `mcp` 组，和内置工具走同一条 `ToolRegistry` 链路。
+- **MCP 配置沿用 VS Code 的 `mcp.json` 键位**（`servers`），直接少一套心智负担；只认工作区 `.agents/mcp/*.json`（单个 server 对象或 `{"servers": {...}}` 文档，同名 server 覆盖），不读 `.agents/mcp.json`，不兼容 `.vscode/mcp.json`。MCP 工具注册为 `mcp__<server>__<tool>`，归 `mcp` 组，和内置工具走同一条 `ToolRegistry` 链路。
 - **权限模型只有一套**：每个工具声明 `permission`（auto / ask / deny）和 `tags`（read / write / shell），`ToolPolicy` 决定当前 agent 能用哪些工具。现有策略：`readonly`（只暴露 read 类）、`standard`（全部可用，写操作仍需 diff 审批）。策略在 `ToolRegistry` 的 `all()` / `to_openai()` / `invoke()` 三处统一生效。
 - **危险操作前置到 `pre-tool` hook**：`sudo`、安装/下载、未获明确命令的 git commit/push、终端改文件等规则由 `.agents/hooks/` 实现，写文件始终走带 diff 审批的 `write_file` / `delete_file`。
 - **路径沙箱**：所有写入的 `realpath` 必须落在 workspace folder 内，`..` 与符号链接都要解析后再判断。
@@ -334,7 +334,7 @@ node esbuild.mjs
 | `node_modules/` | TS 7 / esbuild / MCP SDK | 仅开发期依赖，无运行时依赖 |
 | `out/extension.js` | 扩展宿主入口（CJS） | `main` 字段指向它 |
 | `out/webview.js` | Webview 聊天前端（浏览器 IIFE） | 由 `src/webview/main.ts` 打包 |
-| `out/dev-mcp.mjs` | 开发 MCP server（ESM，SDK 已打包） | `.vscode/mcp.json` 指向它 |
+| `out/dev-mcp.mjs` | 开发 MCP server（ESM，SDK 已打包） | `.agents/mcp/promptbook-copilot-dev.json` 指向它 |
 
 常用命令：
 
@@ -361,7 +361,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"hello","params":{}}' \
 
 #### dev MCP：让 agent 自己跑开发回路
 
-注册在 `.vscode/mcp.json`（**前置：`npm run build`**，因为它指向 `out/dev-mcp.mjs`）。它刻意放在 `tools/` 而不是 `core/`——**开发工具不属于产品依赖**，删掉不影响扩展运行。
+注册在 `.agents/mcp/promptbook-copilot-dev.json`（**前置：`npm run build`**，因为它指向 `out/dev-mcp.mjs`）。它刻意放在 `tools/` 而不是 `core/`——**开发工具不属于产品依赖**，删掉不影响扩展运行。
 
 | 工具 | 干什么 | 为什么需要它 |
 |---|---|---|

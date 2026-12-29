@@ -1,4 +1,4 @@
-"""工作区级 MCP server 配置：`.agents/mcp.json` 与 `.agents/mcp/*.json`。
+"""工作区级 MCP server 配置：`.agents/mcp/*.json`（每个文件一个 server）。
 
 键位沿用 VS Code 的 `mcp.json`（`{"servers": {...}}`）：
 
@@ -12,9 +12,9 @@
 }
 ```
 
-优先级（高 → 低）：`.agents/mcp/*.json` → `.agents/mcp.json` → `.vscode/mcp.json`，
-同名 server 按名字覆盖。`.agents/mcp/<name>.json` 可以直接写一个 server 对象
-（名字取 `name` 字段，缺省用文件名）。
+`.agents/mcp/<name>.json` 可以直接写一个 server 对象（名字取 `name` 字段，缺省用文件名），
+也接受 `{"servers": {...}}` 文档；同名 server 按文件名排序后读的覆盖先读的。
+唯一来源是工作区 `.agents/mcp/`：不读 `.agents/mcp.json`，不兼容 `.vscode/mcp.json`。
 """
 
 from __future__ import annotations
@@ -241,20 +241,12 @@ def _document_servers(doc: Any, path: str, *, allow_single: bool) -> dict[str, A
 
 
 def load_mcp_config(workspace: str) -> McpConfig:
-    """读工作区里所有 MCP 配置并合并；同名 server 后读的覆盖先读的。"""
+    """读工作区 `.agents/mcp/*.json` 并合并；同名 server 后读的覆盖先读的。"""
     root = os.path.realpath(workspace)
     config = McpConfig()
-    documents: list[tuple[str, bool]] = [
-        (os.path.join(root, ".vscode", "mcp.json"), False),
-        (os.path.join(root, ".agents", "mcp.json"), False),
-    ]
-    documents = [(path, single) for path, single in documents if os.path.isfile(path)]
     for path in sorted(glob.glob(os.path.join(root, ".agents", "mcp", "*.json"))):
-        documents.append((path, True))
-
-    for path, allow_single in documents:
         doc = _read_json(path)
-        for name, raw in _document_servers(doc, path, allow_single=allow_single).items():
+        for name, raw in _document_servers(doc, path, allow_single=True).items():
             servers_name = str(name).strip()
             if not servers_name:
                 raise ConventionError("MCP server 名不能为空", path=path)

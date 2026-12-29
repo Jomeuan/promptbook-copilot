@@ -27,4 +27,4 @@ echo
 echo "完成。接下来："
 echo "  · 按 F5 启动扩展开发宿主（或 code --extensionDevelopmentPath=\$PWD）"
 echo "  · 命令面板运行「诊断：内核握手与环境自检」验证链路"
-echo "  · MCP 已注册在 .vscode/mcp.json（需先 npm run build）"
+echo "  · MCP 已注册在 .agents/mcp/promptbook-copilot-dev.json（需先 npm run build）"

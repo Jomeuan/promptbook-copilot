@@ -1,6 +1,6 @@
 ---
 name: agent-authoring
-description: 在本仓库 .agents/ 下编写 agent / instruction / skill / hook / mcp.json / variable-injection.json 的字段规则、校验方式与红线。
+description: 在本仓库 .agents/ 下编写 agent / instruction / skill / hook / mcp/<name>.json / variable-injection.json 的字段规则、校验方式与红线。
 applyTo: [".agents/agents/**"]
 alwaysApply: false
 priority: 10
@@ -19,8 +19,7 @@ priority: 10
 ├── instructions/<topic>.instructions.md
 ├── skills/<name>/SKILL.md
 ├── hooks/<name>/hook.json + scripts/
-├── mcp/<name>.json                 # 单个 MCP server（可选；也可写 {"servers": {...}}）
-└── mcp.json                        # {"servers": {...}}
+└── mcp/<name>.json                 # 单个 MCP server（也可写 {"servers": {...}}）
 ```
 
 ## agent.md
@@ -93,9 +92,9 @@ priority: 10
 - 非 0 退出且无 JSON → 记为 `warn` 并留 stderr，**不中断 Run**；别靠退出码表达"不通过"。
 - `command` 用相对路径并基于 hook 目录解析（`${HOOK_DIR}`），不要写死本机绝对路径。
 
-## mcp.json
+## mcp
 
-- `.agents/mcp.json` 与 `.vscode/mcp.json` 同键位：`{"servers": {...}}`；也可写 `.agents/mcp/<name>.json`（单个 server 对象，名字取 `name` 或文件名）。按 server 名覆盖，优先级 `.agents/mcp/*.json` → `.agents/mcp.json` → `.vscode/mcp.json`。
+- 只认工作区 `.agents/mcp/<name>.json`：每个文件一个 server，可直接写单个 server 对象（名字取 `name` 或文件名），也可写 VS Code `mcp.json` 同键位的 `{"servers": {...}}`。按 server 名覆盖（文件名排序后读的覆盖先读的）。不读 `.agents/mcp.json`，不兼容 `.vscode/mcp.json`。
 - server 配置：`type: "stdio"` 用 `command` / `args` / `env` / `cwd`；`type: "http"`（或 `sse`）用 `url` / `headers`。`type` 缺省时按是否给了 `command` / `url` 推断。
 - 工具注册名 `mcp__<server>__<tool>`（组 `mcp`）：agent `tools: [mcp]` 或写具体工具名即可见；server 启动失败其工具整体下线并在 warnings 里提示。
 - 密钥用 `${env:VAR}`，不要把 token 写进仓库；`${workspaceFolder}` 会换成本工作区根。

@@ -25,4 +25,3 @@
 !.agents/hooks/*/scripts/*.mjs
 !.agents/hooks/*/scripts/*.md
 !.agents/mcp/*.json
-!.agents/mcp.json

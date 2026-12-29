@@ -1,4 +1,4 @@
-"""MCP 客户端：把 `.agents/mcp.json` 里的 server 接成 `mcp__<server>__<tool>` 工具。
+"""MCP 客户端：把 `.agents/mcp/*.json` 里的 server 接成 `mcp__<server>__<tool>` 工具。
 
 - 连接放在一条专用的后台事件循环线程里（启动 / list_tools 是同 loop 的 task）；
   同一台 server 的长连接跨 Run 复用，配置（指纹）变了才重连。

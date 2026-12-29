@@ -116,7 +116,7 @@ class SessionManager:
         return [spec.name for spec in self._registry.all()]
 
     def _sync_mcp(self) -> None:
-        """按 `.agents/mcp*.json` 重读配置，同步 MCP 连接并把 `mcp__*` 工具换进注册表。"""
+        """按 `.agents/mcp/*.json` 重读配置，同步 MCP 连接并把 `mcp__*` 工具换进注册表。"""
         try:
             config = load_mcp_config(self._workspace.root)
         except ConventionError as exc:

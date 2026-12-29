@@ -5,7 +5,7 @@
  * 不必每次都让人肉去敲命令、翻面板。
  *
  * 传输：stdio（stdout 只走协议帧；调试输出一律 stderr）。
- * 注册方式见 `.vscode/mcp.json`。
+ * 注册方式见 `.agents/mcp/promptbook-copilot-dev.json`。
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

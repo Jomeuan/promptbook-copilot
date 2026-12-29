@@ -1,4 +1,4 @@
-"""MCP：`.agents/mcp*.json` 配置解析 + stdio 连接 + `mcp__<server>__<tool>` 工具注册。"""
+"""MCP：`.agents/mcp/*.json` 配置解析 + stdio 连接 + `mcp__<server>__<tool>` 工具注册。"""
 
 from __future__ import annotations
 
@@ -70,6 +70,7 @@ def test_load_mcp_config_precedence_and_substitution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PB_TEST_TOKEN", "s3cret")
+    # 只认 .agents/mcp/ 目录：.vscode/mcp.json 与 .agents/mcp.json 都是干扰项，必须被忽略
     _write(
         tmp_path,
         ".vscode/mcp.json",
@@ -85,10 +86,15 @@ def test_load_mcp_config_precedence_and_substitution(
     _write(
         tmp_path,
         ".agents/mcp.json",
+        json.dumps({"servers": {"legacy": {"command": "old"}}}),
+    )
+    _write(
+        tmp_path,
+        ".agents/mcp/a-base.json",
         json.dumps(
             {
                 "servers": {
-                    "shared": {"command": "new"},
+                    "shared": {"command": "old"},
                     "docs": {"type": "http", "url": "${workspaceFolder}/mcp"},
                 }
             }
@@ -105,24 +111,46 @@ def test_load_mcp_config_precedence_and_substitution(
             }
         ),
     )
+    _write(
+        tmp_path,
+        ".agents/mcp/z-override.json",
+        json.dumps({"servers": {"shared": {"command": "new"}}}),
+    )
 
     config = load_mcp_config(str(tmp_path))
     root = os.path.realpath(tmp_path)
 
-    assert set(config.servers) == {"shared", "vs", "docs", "extra"}
-    assert config.servers["shared"].command == "new"  # .agents 覆盖 .vscode
+    assert set(config.servers) == {"shared", "docs", "extra"}
+    assert config.servers["shared"].command == "new"  # 按文件名排序后读的覆盖先读的
     assert config.servers["docs"].url == f"{root}/mcp"
     assert config.servers["extra"].name == "extra"  # 文件名就是 server 名
     assert config.servers["extra"].args == (f"{root}/a.py",)
     assert config.servers["extra"].env == {"TOKEN": "s3cret"}
     assert config.servers["extra"].type == "stdio"
-    assert config.servers["vs"].type == "http"
+    assert "vs" not in config.servers  # .vscode/mcp.json 不兼容，整份被忽略
+    assert "legacy" not in config.servers  # .agents/mcp.json 也不再读
+
+
+def test_load_mcp_config_ignores_vscode_mcp_json(tmp_path: Path) -> None:
+    _write(tmp_path, ".vscode/mcp.json", json.dumps({"servers": {"vs": {"command": "echo"}}}))
+
+    config = load_mcp_config(str(tmp_path))
+
+    assert config.servers == {}
+
+
+def test_load_mcp_config_ignores_legacy_agents_mcp_json(tmp_path: Path) -> None:
+    _write(tmp_path, ".agents/mcp.json", json.dumps({"servers": {"legacy": {"command": "echo"}}}))
+
+    config = load_mcp_config(str(tmp_path))
+
+    assert config.servers == {}
 
 
 def test_load_mcp_config_accepts_jsonc_comments_and_trailing_commas(tmp_path: Path) -> None:
     _write(
         tmp_path,
-        ".agents/mcp.json",
+        ".agents/mcp/t.json",
         '\n{\n  // 注释\n  "servers": {\n    "t": {"type": "stdio", "command": "python", "args": [],},\n  },\n}\n',
     )
 
@@ -132,16 +160,16 @@ def test_load_mcp_config_accepts_jsonc_comments_and_trailing_commas(tmp_path: Pa
 
 
 def test_load_mcp_config_requires_servers(tmp_path: Path) -> None:
-    _write(tmp_path, ".agents/mcp.json", '{"nope": true}')
+    _write(tmp_path, ".agents/mcp/bad.json", '{"nope": true}')
 
     with pytest.raises(ConventionError) as info:
         load_mcp_config(str(tmp_path))
 
-    assert ".agents/mcp.json" in str(info.value)
+    assert ".agents/mcp/bad.json" in str(info.value)
 
 
 def test_load_mcp_config_stdio_requires_command(tmp_path: Path) -> None:
-    _write(tmp_path, ".agents/mcp.json", json.dumps({"servers": {"t": {"type": "stdio"}}}))
+    _write(tmp_path, ".agents/mcp/t.json", json.dumps({"servers": {"t": {"type": "stdio"}}}))
 
     with pytest.raises(ConventionError):
         load_mcp_config(str(tmp_path))
@@ -151,7 +179,7 @@ def test_load_conventions_includes_mcp_servers_and_errors(tmp_path: Path) -> Non
     _default_agent(tmp_path)
     _write(
         tmp_path,
-        ".agents/mcp.json",
+        ".agents/mcp/t.json",
         json.dumps({"servers": {"t": {"type": "stdio", "command": "python"}}}),
     )
 
@@ -160,7 +188,7 @@ def test_load_conventions_includes_mcp_servers_and_errors(tmp_path: Path) -> Non
     assert bundle.errors == []
     assert list(bundle.mcp) == ["t"]
 
-    _write(tmp_path, ".agents/mcp.json", "{not json")
+    _write(tmp_path, ".agents/mcp/t.json", "{not json")
     broken = load_conventions(str(tmp_path))
 
     assert any("JSON 解析失败" in item.message for item in broken.errors)
@@ -225,7 +253,7 @@ def test_session_inspect_lists_mcp_tools(tmp_path: Path) -> None:
     _default_agent(tmp_path)
     _write(
         tmp_path,
-        ".agents/mcp.json",
+        ".agents/mcp/t.json",
         json.dumps(
             {"servers": {"t": {"type": "stdio", "command": sys.executable, "args": [str(SERVER)]}}}
         ),
@@ -246,7 +274,7 @@ def test_session_inspect_warns_when_mcp_server_fails(tmp_path: Path) -> None:
     _default_agent(tmp_path)
     _write(
         tmp_path,
-        ".agents/mcp.json",
+        ".agents/mcp/t.json",
         json.dumps({"servers": {"t": {"type": "stdio", "command": "definitely-not-a-command-xyz"}}}),
     )
     sessions = SessionManager(_Peer(), _session_config(tmp_path))  # type: ignore[arg-type]

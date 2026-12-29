@@ -4,7 +4,7 @@ description: 通用编程助手（test-workspace 调试用）
 model: deepseek-chat
 tools: ['*']
 hooks:
-  pre-tool: [block-sudo, block-install-download, block-git-commit-push, block-terminal-file-write, prefer-read-file,markdown-format]
+  pre-tool: [block-sudo, block-install-download, block-git-commit-push, block-terminal-file-write, prefer-read-file]
   post-tool: []
   post-run: []
 ---
