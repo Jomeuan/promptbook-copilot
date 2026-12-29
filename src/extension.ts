@@ -41,6 +41,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       workspace: vscode.workspace.workspaceFolders?.[0]?.name ?? "",
       hasApiKey: cachedHasApiKey,
       reasoningEffort: config.get<string>("reasoningEffort") ?? "none",
+      contextWindowTokens:
+        supervisor.info?.contextWindowTokens ?? config.get<number>("contextWindowTokens") ?? 128000,
     };
   };
 

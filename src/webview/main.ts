@@ -216,16 +216,49 @@ function setStatus(text: string | null): void {
   statusTextEl.textContent = text;
 }
 
-function updateUiState(state: UiState): void {
+function formatContextWindow(tokens: number): string {
+  if (tokens >= 1_000_000) return `${Number((tokens / 1_000_000).toFixed(1))}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
+  return String(tokens);
+}
+
+/** 输入框下方的一行：模型 · @agent · 思考强度 · 上下文 · 工作区。 */
+function updateMeta(state: UiState): void {
   const effort = state.reasoningEffort ?? "none";
-  const thinking =
-    effort && effort !== "none" ? `思考:${effort === "default" ? "默认" : effort}` : "";
-  const bits = [state.model, state.agent ? `@${state.agent}` : "", thinking, state.workspace].filter(
-    Boolean,
-  );
-  const label = bits.join(" · ");
-  metaEl.textContent = label;
-  metaEl.title = label;
+  const parts: Array<{ className: string; text: string }> = [];
+  if (state.model) parts.push({ className: "composer-meta-model", text: state.model });
+  if (state.agent) parts.push({ className: "composer-meta-agent", text: `@${state.agent}` });
+  if (effort !== "none") {
+    parts.push({
+      className: "composer-meta-thinking",
+      text: `思考:${effort === "default" ? "默认" : effort}`,
+    });
+  }
+  if (typeof state.contextWindowTokens === "number" && state.contextWindowTokens > 0) {
+    parts.push({
+      className: "composer-meta-context",
+      text: formatContextWindow(state.contextWindowTokens),
+    });
+  }
+  if (state.workspace) {
+    parts.push({ className: "composer-meta-workspace", text: state.workspace });
+  }
+
+  const nodes: HTMLElement[] = [];
+  for (const part of parts) {
+    if (nodes.length > 0) {
+      const separator = el("span", "composer-meta-sep", "·");
+      separator.setAttribute("aria-hidden", "true");
+      nodes.push(separator);
+    }
+    nodes.push(el("span", `composer-meta-item ${part.className}`, part.text));
+  }
+  metaEl.replaceChildren(...nodes);
+  metaEl.title = parts.map((part) => part.text).join(" · ");
+}
+
+function updateUiState(state: UiState): void {
+  updateMeta(state);
   if (state.hasApiKey) {
     bannerEl.classList.add("hidden");
   } else {

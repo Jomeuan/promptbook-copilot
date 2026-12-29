@@ -162,7 +162,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           <span id="statusDot" class="dot" title="内核状态"></span>
           <span class="brand-name">Promptbook</span>
           <button id="sessionTitleBtn" class="session-title" type="button" title="切换 / 管理会话"></button>
-          <span id="meta" class="meta"></span>
         </div>
         <div class="actions">
           <button id="sessionsBtn" class="icon-btn" type="button" title="会话列表" aria-label="会话列表">☰</button>
@@ -190,13 +189,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       <div id="attachmentsBar" class="attachments hidden"></div>
       <div id="contextMenu" class="context-menu hidden"></div>
       <form id="composer" class="composer">
-        <textarea
-          id="input"
-          rows="1"
-          placeholder="输入消息…（# 引用文件，可粘贴图片；Enter 发送，Shift+Enter 换行）"
-          spellcheck="false"
-        ></textarea>
-        <button id="sendBtn" class="send-btn" type="submit">发送</button>
+        <div class="composer-box">
+          <textarea
+            id="input"
+            rows="1"
+            aria-label="消息输入框"
+            placeholder="输入消息…（# 引用文件，可粘贴图片；Enter 发送，Shift+Enter 换行）"
+            spellcheck="false"
+          ></textarea>
+          <div class="composer-bar">
+            <div id="meta" class="composer-meta"></div>
+            <button id="sendBtn" class="send-btn" type="submit" title="发送" aria-label="发送">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
+            </button>
+          </div>
+        </div>
       </form>
     </div>
     <script nonce="${nonce}" src="${scriptUri.toString()}"></script>

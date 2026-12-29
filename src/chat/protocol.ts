@@ -147,6 +147,8 @@ export interface UiState {
   workspace: string;
   hasApiKey: boolean;
   reasoningEffort?: string;
+  /** 当前模型的最大上下文窗口（token），显示在输入框下方。 */
+  contextWindowTokens?: number;
 }
 
 /** 扩展 → Webview。 */
