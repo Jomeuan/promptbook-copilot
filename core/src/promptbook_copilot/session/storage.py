@@ -122,10 +122,48 @@ def read_json(path: str) -> dict[str, Any]:
         return {}
 
 
-def read_jsonl(path: str) -> list[dict[str, Any]]:
+def _peek_string_field(raw: bytes, field: str) -> str:
+    """从行首一小段猜字段值；探不到返回空串（调用方回落完整解析）。"""
+    prefix = raw[:512]
+    marker = f'"{field}": "'.encode()
+    start = prefix.find(marker)
+    if start < 0:
+        return ""
+    start += len(marker)
+    end = prefix.find(b'"', start)
+    if end < 0:
+        return ""
+    return prefix[start:end].decode("utf-8", "ignore")
+
+
+def read_jsonl(
+    path: str,
+    *,
+    kind_field: str = "",
+    keep_kinds: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """读 JSONL。
+
+    给了 ``keep_kinds`` 时先用行首探针看 ``kind_field`` 的取值，不在名单里的
+    整行直接跳过、不做 json.loads —— events.jsonl 的 hook_call 单条 200KB+、
+    requests.jsonl 的 phase=request 每条 200KB+，而 load_session_view 不需要它们。
+    过滤路径按字节读，省掉 200MB+ 文本解码。
+    """
     try:
-        with open(path, encoding="utf-8") as handle:
-            return [json.loads(line) for line in handle if line.strip()]
+        if keep_kinds is None:
+            with open(path, encoding="utf-8") as handle:
+                return [json.loads(line) for line in handle if line.strip()]
+        with open(path, "rb") as handle:
+            records: list[dict[str, Any]] = []
+            for raw in handle:
+                if not raw.strip():
+                    continue
+                if kind_field:
+                    kind = _peek_string_field(raw, kind_field)
+                    if kind and kind not in keep_kinds:
+                        continue
+                records.append(json.loads(raw))
+            return records
     except (OSError, json.JSONDecodeError):
         return []
 
@@ -155,7 +193,11 @@ def read_session_summary(directory: str) -> dict[str, Any]:
     except (TypeError, ValueError):
         turn_count = 0
     if not title or not preview or not turn_count:
-        requests = read_jsonl(os.path.join(directory, "requests.jsonl"))
+        requests = read_jsonl(
+            os.path.join(directory, "requests.jsonl"),
+            kind_field="phase",
+            keep_kinds={"plan", "answer"},
+        )
         first_prompt = ""
         last_answer = ""
         plans = 0
@@ -211,8 +253,6 @@ def read_session_summary(directory: str) -> dict[str, Any]:
 
 def load_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
     """把会话日志还原成 Webview 可重放的 turns + history。"""
-    events = read_jsonl(os.path.join(directory, "events.jsonl"))
-    requests = read_jsonl(os.path.join(directory, "requests.jsonl"))
     visible_kinds = {
         "started",
         "tool_call",
@@ -227,6 +267,17 @@ def load_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
         "task_wake",
         "task_done",
     }
+    view_event_kinds = visible_kinds | {"turn.start", "llm.response", "run.status"}
+    events = read_jsonl(
+        os.path.join(directory, "events.jsonl"),
+        kind_field="event",
+        keep_kinds=view_event_kinds,
+    )
+    requests = read_jsonl(
+        os.path.join(directory, "requests.jsonl"),
+        kind_field="phase",
+        keep_kinds={"plan", "answer"},
+    )
     run_to_turn: dict[str, str] = {}
     turn_order: list[str] = []
     turn_runs: dict[str, list[str]] = {}
