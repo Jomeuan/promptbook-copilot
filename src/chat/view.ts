@@ -169,7 +169,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           <button id="sessionTitleBtn" class="session-title" type="button" title="切换 / 管理会话"></button>
         </div>
         <div class="actions">
-          <button id="sessionsBtn" class="icon-btn" type="button" title="会话列表" aria-label="会话列表">☰</button>
           <button id="newBtn" class="icon-btn" type="button" title="新会话" aria-label="新会话">＋</button>
           <button id="stopBtn" class="icon-btn stop hidden" type="button" title="终止本轮与后台任务" aria-label="终止">■</button>
         </div>

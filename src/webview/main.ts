@@ -43,7 +43,6 @@ const sendBtn = requireEl<HTMLButtonElement>("sendBtn");
 const stopBtn = requireEl<HTMLButtonElement>("stopBtn");
 const newBtn = requireEl<HTMLButtonElement>("newBtn");
 const sessionTitleBtn = requireEl<HTMLButtonElement>("sessionTitleBtn");
-const sessionsBtn = requireEl<HTMLButtonElement>("sessionsBtn");
 const sessionsCloseBtn = requireEl<HTMLButtonElement>("sessionsCloseBtn");
 const sessionsPanelEl = requireEl("sessionsPanel");
 const sessionsListEl = requireEl("sessionsList");
@@ -1567,7 +1566,6 @@ function toggleSessionsPanel(): void {
   if (!sessionsPanelEl.classList.contains("hidden")) renderSessions();
 }
 
-sessionsBtn.addEventListener("click", toggleSessionsPanel);
 sessionTitleBtn.addEventListener("click", toggleSessionsPanel);
 sessionsCloseBtn.addEventListener("click", closeSessionsPanel);
 
