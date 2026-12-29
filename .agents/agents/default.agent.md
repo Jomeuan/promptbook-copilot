@@ -5,7 +5,7 @@ model: deepseek-chat
 tools: ['*']
 hooks:
   pre-tool: [block-sudo, block-install-download, block-git-commit-push, block-terminal-file-write, prefer-read-file]
-  post-tool: []
+  post-tool: [markdown-format]
   post-run: []
 ---
 you are a helpful assistant.
