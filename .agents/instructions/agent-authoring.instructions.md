@@ -25,7 +25,10 @@ priority: 10
 ## agent.md
 
 - 路径 `.agents/agents/<name>.agent.md`，`name` 与文件名一致（kebab-case）。
-- 遵循 VS Code `.agent.md` 规范：frontmatter 必填 `name` / `description`；可选 `model` / `tools` / `hooks`。
+- 遵循 VS Code `.agent.md` 规范：frontmatter 必填 `name` / `description`；
+  可选 `model` / `tools` / `hooks`。
+- `model` 会覆盖 `promptbookCopilot.model`（内核取 `agent.model or config.model`）：
+  写了它，设置里的主模型就不生效；不需要就别写。
 - `tools` 写字符串或字符串数组，在 frontmatter 中声明：
   - `tools: ['*']`：当前工具策略下的全部可用工具；
   - `tools: [read, edit]`：按工具组声明；

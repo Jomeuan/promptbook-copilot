@@ -168,7 +168,8 @@ PROMPTBOOK_COPILOT_API_KEY=sk-xxx npm run e2e -- \
 `promptbookCopilot.agent` 按名字选用（默认 `default`）。
 
 - frontmatter 必填 `name`（= 文件名，kebab-case）/ `description`；可选
-  `model` / `tools` / `hooks`。
+  `model` / `tools` / `hooks`。**`model` 会覆盖 `promptbookCopilot.model`**
+  （内核取 `agent.model or config.model`）：写了它，设置里的主模型就不生效。
 - **正文就是 system 提示词**，逐字生效：没有 L0 协议层、没有 tool 索引层。
 - `tools` 是**声明即权限**：`['*']` 当前策略下全部可用工具；`[read, edit]`
   按工具组；`[read_file, safe_run_command]` 按工具名；不写 = 沿用当前
