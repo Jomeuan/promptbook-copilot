@@ -380,6 +380,13 @@ body {
   display: none;
 }
 
+/* <summary> 可键盘聚焦：给折叠行一个看得见的 focus 环。 */
+.card-summary:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007acc);
+  outline-offset: -1px;
+  border-radius: 4px;
+}
+
 .card-summary::before {
   content: "▸";
   flex: 0 0 auto;
@@ -472,6 +479,44 @@ body {
   font-family: var(--vscode-editor-font-family, monospace);
   font-size: 11px;
   overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- 步骤折叠组 */
+
+/* Copilot Chat 式的「已完成 N 步」折叠行：默认折叠，展开后才物化里面的步骤卡片。 */
+.card.steps > .card-summary {
+  gap: 6px;
+}
+
+.steps-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.steps-meta {
+  flex: 0 0 auto;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 11px;
+}
+
+.steps-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px 6px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+}
+
+.steps-body > .card {
+  margin-bottom: 0;
+}
+
+.steps-body > .notice {
+  margin: 0;
 }
 
 /* ---------------------------------------------------------------- 变更卡片（Keep / Undo） */

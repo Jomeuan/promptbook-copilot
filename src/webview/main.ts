@@ -103,19 +103,38 @@ interface TextRender {
   scheduled: boolean;
 }
 
-interface ReasoningRender {
-  details: HTMLDetailsElement;
-  title: HTMLElement;
-  body: HTMLElement;
-  text: string;
-  scheduled: boolean;
-}
-
 interface OpenTool {
   name: string;
   el: HTMLDetailsElement;
   icon: HTMLElement;
   status: HTMLElement;
+}
+
+/** 步骤组里的一项：只存原始载荷，展开时才建 DOM。 */
+interface StepItem {
+  kind: "reasoning" | "tool_call" | "tool_result" | "notice" | "task";
+  text?: string;
+  tone?: NoticeTone;
+  cancelAction?: boolean;
+  event?: ChatEvent;
+  task?: Record<string, unknown>;
+  rendered: boolean;
+  /** reasoning 卡片正文节点（展开后追加文本时原地更新）。 */
+  body?: HTMLElement;
+}
+
+/**
+ * 一轮的「过程」折叠组（对齐 Copilot Chat 的 “Completed N steps” 行）。
+ * 默认折叠：折叠期间只攒事件、不建任何子节点；用户展开时才一次性物化 DOM。
+ */
+interface StepGroup {
+  details: HTMLDetailsElement;
+  title: HTMLElement;
+  meta: HTMLElement;
+  body: HTMLElement;
+  items: StepItem[];
+  /** 展开后 tool_call / tool_result 的配对表。 */
+  openTools: OpenTool[];
 }
 
 interface ChangeCardHandle {
@@ -139,12 +158,14 @@ interface TurnState {
   modelLabel: string;
   modelCalls: number;
   toolsUsed: number;
+  /** done 事件 / llm.request 给出的步数（模型调用轮次），写进步骤组摘要。 */
+  stepCount: number;
   routerSelected: string[];
   shownTasks: Set<string>;
-  openTools: OpenTool[];
   lastText?: TextRender;
-  lastReasoning?: ReasoningRender;
   done: boolean;
+  /** 本轮「过程」折叠组：首次出现步骤事件时创建。 */
+  stepGroup?: StepGroup;
   /** 本轮 critic 等 hook 模型调用的累计 usage。 */
   hookCalls: number;
   hookUsage: { prompt: number; completion: number; cached: number };
@@ -302,9 +323,9 @@ function startTurn(prompt: string, attachments?: Attachment[]): void {
     modelLabel: "?",
     modelCalls: 0,
     toolsUsed: 0,
+    stepCount: 0,
     routerSelected: [],
     shownTasks: new Set(),
-    openTools: [],
     done: false,
     hookCalls: 0,
     hookUsage: { prompt: 0, completion: 0, cached: 0 },
@@ -320,40 +341,7 @@ function flushText(target: TurnState): void {
   item.scheduled = false;
 }
 
-function endReasoning(target: TurnState): void {
-  const item = target.lastReasoning;
-  if (!item) return;
-  target.lastReasoning = undefined;
-  item.details.open = false;
-  item.title.textContent = item.text ? `思考过程 · ${item.text.length} 字` : "思考过程";
-}
-
-function appendReasoning(target: TurnState, text: string): void {
-  if (!text) return;
-  if (!target.lastReasoning) {
-    const details = el("details", "card reasoning");
-    details.open = true;
-    const summary = el("summary", "card-summary");
-    const title = el("span", "reasoning-title", "思考中…");
-    summary.append(el("span", "card-icon", "💭"), title);
-    const body = el("div", "reasoning-body");
-    details.append(summary, body);
-    append(details);
-    target.lastReasoning = { details, title, body, text: "", scheduled: false };
-  }
-  const item = target.lastReasoning;
-  item.text += text;
-  if (item.scheduled) return;
-  item.scheduled = true;
-  requestAnimationFrame(() => {
-    item.scheduled = false;
-    item.body.textContent = item.text;
-    if (turn === target && target.lastReasoning === item && autoScroll) scrollToBottom();
-  });
-}
-
 function endText(target: TurnState): void {
-  endReasoning(target);
   flushText(target);
   target.lastText = undefined;
 }
@@ -370,7 +358,6 @@ function scheduleTextRender(target: TurnState, item: TextRender): void {
 
 function appendDelta(target: TurnState, text: string): void {
   if (!text) return;
-  if (target.lastReasoning) endReasoning(target);
   if (!target.lastText) {
     const wrapper = el("div", "msg assistant");
     const body = el("div", "md");
@@ -382,9 +369,119 @@ function appendDelta(target: TurnState, text: string): void {
   scheduleTextRender(target, target.lastText);
 }
 
+// ---------------------------------------------------------------- 步骤折叠组
+
+function buildReasoningCard(text: string): { el: HTMLDetailsElement; body: HTMLElement } {
+  const details = el("details", "card reasoning");
+  const summary = el("summary", "card-summary");
+  const title = el("span", "reasoning-title", text ? `思考过程 · ${text.length} 字` : "思考过程");
+  summary.append(el("span", "card-icon", "💭"), title);
+  const body = el("div", "reasoning-body");
+  body.textContent = text;
+  details.append(summary, body);
+  return { el: details, body };
+}
+
+/**
+ * 一轮的「过程」折叠组（对齐 Copilot Chat 的 “Completed N steps” 行）。
+ * 折叠时只把事件记进 items，不建任何 DOM；用户展开时才 renderStepItem 物化。
+ */
+function stepGroupTitle(target: TurnState): { title: string; meta: string } {
+  const steps = target.stepCount || target.modelCalls;
+  const meta = target.toolsUsed > 0 ? `· 工具 ${target.toolsUsed} 次` : "";
+  if (target.done) return { title: `已完成 ${steps} 步`, meta };
+  return { title: steps > 0 ? `执行中 · ${steps} 步` : "执行中…", meta };
+}
+
+function refreshStepSummary(target: TurnState): void {
+  const group = target.stepGroup;
+  if (!group) return;
+  const { title, meta } = stepGroupTitle(target);
+  if (group.title.textContent !== title) group.title.textContent = title;
+  if (group.meta.textContent !== meta) group.meta.textContent = meta;
+}
+
+function ensureStepGroup(target: TurnState): StepGroup {
+  if (target.stepGroup) return target.stepGroup;
+  const details = el("details", "card steps");
+  const summary = el("summary", "card-summary");
+  const title = el("span", "steps-title", "执行中…");
+  const meta = el("span", "steps-meta");
+  summary.append(title, meta);
+  const body = el("div", "steps-body");
+  details.append(summary, body);
+  const group: StepGroup = { details, title, meta, body, items: [], openTools: [] };
+  details.addEventListener("toggle", () => {
+    if (details.open) materializeSteps(group);
+  });
+  target.stepGroup = group;
+  append(details);
+  refreshStepSummary(target);
+  return group;
+}
+
+/** 把还没物化的步骤一次性渲染进组内（展开时 / 展开状态下的新增）。 */
+function materializeSteps(group: StepGroup): void {
+  let appended = false;
+  for (const item of group.items) {
+    if (item.rendered) continue;
+    renderStepItem(group, item);
+    appended = true;
+  }
+  if (appended) scrollToBottom();
+}
+
+function renderStepItem(group: StepGroup, item: StepItem): void {
+  if (item.rendered) return;
+  item.rendered = true;
+  switch (item.kind) {
+    case "reasoning": {
+      const card = buildReasoningCard(item.text ?? "");
+      item.body = card.body;
+      group.body.append(card.el);
+      break;
+    }
+    case "tool_call": {
+      const tool = buildToolCard(item.event as ChatEvent);
+      group.openTools.push(tool);
+      group.body.append(tool.el);
+      break;
+    }
+    case "tool_result": {
+      applyToolResult(group, item.event as ChatEvent);
+      break;
+    }
+    case "notice": {
+      group.body.append(
+        buildNotice(item.text ?? "", item.tone ?? "info", { cancelAction: item.cancelAction }),
+      );
+      break;
+    }
+    case "task": {
+      group.body.append(buildTaskCard(item.task ?? {}));
+      break;
+    }
+  }
+}
+
+/** 记一条「过程」步骤：折叠时只入队，展开（或已展开）时才渲染 DOM。 */
+function recordStep(target: TurnState, item: Omit<StepItem, "rendered">): void {
+  const group = ensureStepGroup(target);
+  const last = group.items[group.items.length - 1];
+  if (item.kind === "reasoning" && last?.kind === "reasoning") {
+    // 流式 reasoning 是碎片：并到上一张思考卡片里，不产生 N 条。
+    last.text = `${last.text ?? ""}${item.text ?? ""}`;
+    if (last.body) last.body.textContent = last.text;
+  } else {
+    group.items.push({ ...item, rendered: false });
+  }
+  refreshStepSummary(target);
+  if (group.details.open) materializeSteps(group);
+}
+
 // ---------------------------------------------------------------- 卡片 / 提示
 
-function appendNotice(
+function buildNotice(
   text: string,
   tone: NoticeTone = "info",
   options: { cancelAction?: boolean } = {},
@@ -399,6 +496,15 @@ function appendNotice(
     button.addEventListener("click", () => post({ type: "cancel" }));
     node.append(button);
   }
+  return node;
+}
+
+function appendNotice(
+  text: string,
+  tone: NoticeTone = "info",
+  options: { cancelAction?: boolean } = {},
+): HTMLElement {
+  const node = buildNotice(text, tone, options);
   append(node);
   return node;
 }
@@ -451,7 +557,7 @@ function appendFooter(target: TurnState, event: ChatEvent): void {
   append(el("div", "footer", parts.join(" · ")));
 }
 
-function appendToolCall(target: TurnState, event: ChatEvent, count = true): void {
+function buildToolCard(event: ChatEvent): OpenTool {
   const details = el("details", "card tool running");
   const summary = el("summary", "card-summary");
   const icon = el("span", "card-icon", "🔧");
@@ -460,28 +566,25 @@ function appendToolCall(target: TurnState, event: ChatEvent, count = true): void
   const status = el("span", "tool-status", "…");
   summary.append(icon, name, args, status);
   details.append(summary);
-  append(details);
-  if (count) target.toolsUsed += 1;
-  target.openTools.push({ name: event.name ?? "", el: details, icon, status });
+  return { name: event.name ?? "", el: details, icon, status };
 }
 
-function updateToolResult(target: TurnState, event: ChatEvent): void {
+function applyToolResult(group: StepGroup, event: ChatEvent): void {
   const name = event.name ?? "";
   let entry: OpenTool | undefined;
-  for (let i = target.openTools.length - 1; i >= 0; i -= 1) {
-    const candidate = target.openTools[i];
+  for (let i = group.openTools.length - 1; i >= 0; i -= 1) {
+    const candidate = group.openTools[i];
     if (candidate && candidate.name === name) {
       entry = candidate;
-      target.openTools.splice(i, 1);
+      group.openTools.splice(i, 1);
       break;
     }
   }
   if (!entry) {
     // 没有配对 tool_call（例如 invalid_tool_calls 只发 tool_result）：补一张卡
-    appendToolCall(target, { runId: event.runId, kind: "tool_call", name }, false);
-    entry = target.openTools.pop();
+    entry = buildToolCard({ runId: event.runId, kind: "tool_call", name });
+    group.body.append(entry.el);
   }
-  if (!entry) return;
 
   const ok = event.ok !== false;
   entry.el.classList.remove("running");
@@ -499,7 +602,7 @@ function updateToolResult(target: TurnState, event: ChatEvent): void {
   if (!ok) entry.el.open = true;
 }
 
-function appendTask(item: Record<string, unknown>): void {
+function buildTaskCard(item: Record<string, unknown>): HTMLElement {
   const id = String(item["taskId"] ?? "");
   const label = String(item["label"] ?? "");
   const state = String(item["state"] ?? "done");
@@ -526,7 +629,7 @@ function appendTask(item: Record<string, unknown>): void {
     body.append(el("div", "task-log-path", `日志：${logPath}`));
     details.append(body);
   }
-  append(details);
+  return details;
 }
 
 // ---------------------------------------------------------------- 变更卡片（Keep / Undo）
@@ -778,12 +881,14 @@ function applyEvent(event: ChatEvent): void {
   switch (event.kind) {
     case "started": {
       target.modelLabel = event.model ?? target.modelLabel;
-      for (const warning of event.warnings ?? []) appendNotice(`⚠️ ${warning}`, "warn");
+      for (const warning of event.warnings ?? []) {
+        recordStep(target, { kind: "notice", text: `⚠️ ${warning}`, tone: "warn" });
+      }
       setStatus("思考中…");
       break;
     }
     case "reasoning": {
-      appendReasoning(target, event.text ?? "");
+      recordStep(target, { kind: "reasoning", text: event.text ?? "" });
       setStatus("思考中…");
       break;
     }
@@ -793,18 +898,20 @@ function applyEvent(event: ChatEvent): void {
     }
     case "llm.request": {
       target.modelCalls += 1;
+      refreshStepSummary(target);
       setStatus(`第 ${event.step ?? target.modelCalls} 次模型调用…`);
       break;
     }
     case "tool_call": {
       endText(target);
       setStatus(`执行工具 ${event.name ?? ""}…`);
-      appendToolCall(target, event);
+      target.toolsUsed += 1;
+      recordStep(target, { kind: "tool_call", event });
       break;
     }
     case "tool_result": {
       setStatus("正在处理工具结果…");
-      updateToolResult(target, event);
+      recordStep(target, { kind: "tool_result", event });
       break;
     }
     case "file_changes": {
@@ -825,16 +932,17 @@ function applyEvent(event: ChatEvent): void {
         const detail = event.summary ? `：${event.summary}` : "";
         const tokens = hookUsage ? usageTokens(hookUsage) : "";
         const cost = tokens ? `（${tokens}）` : "";
-        appendNotice(
-          `🪝 ${event.hook ?? "hook"} ${event.decision}${detail}${cost}`,
-          event.decision === "block" ? "error" : "hook",
-        );
+        recordStep(target, {
+          kind: "notice",
+          text: `🪝 ${event.hook ?? "hook"} ${event.decision}${detail}${cost}`,
+          tone: event.decision === "block" ? "error" : "hook",
+        });
       }
       break;
     }
     case "notice": {
       endText(target);
-      appendNotice(event.text ?? "", "info");
+      recordStep(target, { kind: "notice", text: event.text ?? "", tone: "info" });
       break;
     }
     case "router_decision": {
@@ -847,7 +955,7 @@ function applyEvent(event: ChatEvent): void {
         typeof event.before === "number" && typeof event.after === "number"
           ? `（${event.before} → ${event.after} 条）`
           : "";
-      appendNotice(`🗜️ 上下文已压缩${counts}，粘性规则保留`, "info");
+      recordStep(target, { kind: "notice", text: `🗜️ 上下文已压缩${counts}，粘性规则保留`, tone: "info" });
       break;
     }
     case "task_wait": {
@@ -858,7 +966,7 @@ function applyEvent(event: ChatEvent): void {
         (item) => `- \`task:${String(item["taskId"] ?? "")}\` ${String(item["label"] ?? "")}`,
       );
       const text = `⏳ 等待 ${pending.length} 个后台任务${minutes}${names.length ? `\n\n${names.join("\n")}` : ""}`;
-      appendNotice(text, "info", { cancelAction: true });
+      recordStep(target, { kind: "notice", text, tone: "info", cancelAction: true });
       break;
     }
     case "task_wake":
@@ -869,24 +977,26 @@ function applyEvent(event: ChatEvent): void {
         const id = String(item["taskId"] ?? "");
         if (!id || target.shownTasks.has(id)) continue;
         target.shownTasks.add(id);
-        appendTask(item);
+        recordStep(target, { kind: "task", task: item });
       }
       break;
     }
     case "blocked": {
       endText(target);
-      appendNotice(`⛔ ${event.hook ?? "hook"}：${event.message ?? ""}`, "error");
+      recordStep(target, { kind: "notice", text: `⛔ ${event.hook ?? "hook"}：${event.message ?? ""}`, tone: "error" });
       break;
     }
     case "error": {
       endText(target);
-      appendNotice(`❌ ${event.message ?? "未知错误"}`, "error");
+      recordStep(target, { kind: "notice", text: `❌ ${event.message ?? "未知错误"}`, tone: "error" });
       break;
     }
     case "done": {
       if (event.model) target.modelLabel = event.model;
       target.done = true;
+      if (typeof event.steps === "number" && event.steps > 0) target.stepCount = event.steps;
       endText(target);
+      refreshStepSummary(target);
       appendFooter(target, event);
       setStatus(null);
       setRunning(false);
