@@ -16,8 +16,11 @@
     ".venv": true
   },
   // promptbook-setting
-  "promptbookCopilot.baseUrl": "https://api.deepseek.com",
-  "promptbookCopilot.model": "deepseek-flash",
+   "promptbookCopilot.baseUrl": "https://api.deepseek.com",
+   "promptbookCopilot.model": "deepseek-flash",
+
+  // "promptbookCopilot.baseUrl": "https://openrouter.ai/api/v1/",
+  // "promptbookCopilot.model": "openai/gpt-6-luna",
   "promptbookCopilot.reasoningEffort": "high",
   "promptbookCopilot.contextTokens": 0.5
 }
