@@ -128,6 +128,142 @@ body {
   color: var(--vscode-textLink-activeForeground, #3794ff);
 }
 
+/* ---------------------------------------------------------------- 会话终端条 */
+
+.terminal-bar {
+  flex: 0 0 auto;
+  margin: 6px 8px 0;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+  border-left: 2px solid var(--vscode-terminal-ansiCyan, #4fc1ff);
+  border-radius: 4px;
+  background: var(--vscode-terminal-background, var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.08)));
+  overflow: hidden;
+}
+
+.terminal-bar-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 6px;
+}
+
+.terminal-toggle {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.terminal-toggle:focus-visible,
+.terminal-btn:focus-visible,
+.terminal-output:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: 1px;
+}
+
+.terminal-caret {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  transition: transform 0.12s ease;
+}
+
+.terminal-caret.collapsed {
+  transform: rotate(-90deg);
+}
+
+.terminal-live {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--vscode-terminal-ansiCyan, #4fc1ff);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+/* 已结束：不再闪动；把青色收掉，只留命令本身（仍是等宽一行）。 */
+.terminal-bar.is-finished {
+  border-left-color: var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+}
+
+.terminal-bar.is-finished .terminal-live {
+  animation: none;
+  opacity: 0.5;
+}
+
+.terminal-bar.is-finished .terminal-prompt {
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.terminal-prompt {
+  flex: 0 0 auto;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-weight: 700;
+  color: var(--vscode-terminal-ansiCyan, #4fc1ff);
+}
+
+.terminal-command {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  color: var(--vscode-terminal-foreground, var(--vscode-foreground, #cccccc));
+}
+
+.terminal-elapsed {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.terminal-btn {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.terminal-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+
+.terminal-btn.danger {
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.terminal-output {
+  margin: 0;
+  padding: 6px 8px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--vscode-terminal-foreground, var(--vscode-foreground, #cccccc));
+}
+
 /* ---------------------------------------------------------------- 消息列表 */
 
 .messages {
@@ -1311,4 +1447,14 @@ body {
   background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.16));
   font-size: 11px;
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-live {
+    animation: none;
+  }
+
+  .terminal-caret {
+    transition: none;
+  }
 }

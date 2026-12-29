@@ -76,6 +76,9 @@ PROMPTBOOK_COPILOT_API_KEY=sk-xxx npm run e2e -- \
   变量注入，见以下各节。
 - **长任务**：`run_in_background` + 通知器（任务完成自动唤醒）、事件溯源
   的会话日志、`run.resume` 续跑、上下文压缩。
+- **会话终端条**：`safe_run_command` 运行不再自动弹出并抢走终端焦点；
+  顶部常驻条显示该会话终端最近一条命令（运行中实时刷新时长/输出；结束后
+  保留命令、耗时与退出码），可展开看输出、打开终端、Ctrl-C 终止。
 - **可观测**：`requests.jsonl` / `events.jsonl` / `transcript.md`，见「log」。
 
 ### 会话管理
@@ -92,7 +95,13 @@ PROMPTBOOK_COPILOT_API_KEY=sk-xxx npm run e2e -- \
   turns + history（切换旧会话时用）。
 - **续跑**：`run.resume` / 命令「续跑上次任务（恢复上下文）」读会话日志
   恢复上下文，从断点接着做。
-- **按会话的终端**：`safe_run_command` 的终端按 conversationId 复用。
+- **按会话的终端**：`safe_run_command` 的终端按 conversationId 复用；不再自动弹出
+  抢焦点，状态改由顶部「会话终端」条展示（见特性总览）。该条常驻：跑完不消失，
+  保留「已结束 · 耗时 · 退出码」，切换会话 / 重开 webview 也能看到（init.terminalRun）。
+  终端显式建在终端面板
+  （`createTerminal({ location: TerminalLocation.Panel })`）：若用户设置
+  `terminal.integrated.defaultLocation: "editor"`，不传 location 的 `createTerminal`
+  会直接打开终端编辑器并抢走焦点（不经 `show()`），所以这里必须 pin 到 Panel。
 
 ### 配置
 

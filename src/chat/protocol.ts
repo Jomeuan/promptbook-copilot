@@ -39,6 +39,35 @@ export interface FileChange {
   status: FileChangeStatus;
 }
 
+/**
+ * 该会话终端最近一条前台命令的状态（webview 顶部「会话终端」条的数据源）。
+ *
+ * 由宿主 `runInTerminal` 在生命周期内推送：开始 → 输出更新（节流）→ 结束。
+ * **结束不置 null**：`running` 变成 false 并带上 `exitCode`，状态留在该会话的
+ * terminalRuns 里（切换会话 / 重新打开 webview 时仍能通过 init.terminalRun 看到）。
+ * 只有终端被关掉（onDidCloseTerminal）或该会话还没有终端时才用 null 清空。
+ * `conversationId` 是宿主 `terminalKey` 归一化后的键。
+ */
+export interface TerminalRunState {
+  conversationId: string;
+  command: string;
+  cwd?: string;
+  /** 该会话终端在 VS Code 终端面板里的名字（与终端标签页一致）。 */
+  terminalName?: string;
+  /** 开始时间（epoch 毫秒），用来显示已运行时长。 */
+  startedAt: number;
+  /** 仍在执行 = true；false = 已结束（看 exitCode / interrupted）。 */
+  running: boolean;
+  /** 结束时间（epoch 毫秒）；`running === false` 时有意义。 */
+  endedAt?: number;
+  /** 退出码；`running === false` 时有效。null = 被中断或未知。 */
+  exitCode?: number | null;
+  /** 被「终止」/ Ctrl-C 中断。 */
+  interrupted?: boolean;
+  /** 最近输出尾部（已截断），展开时预览。 */
+  output?: string;
+}
+
 /** 内核 `chat.event` 通知的原样载荷（字段与 `session/manager.py` / `agent.py` 对齐）。 */
 export interface ChatEvent {
   runId: string;
@@ -160,12 +189,15 @@ export type HostMessage =
       running: boolean;
       turns: TurnRecord[];
       sessions: SessionSummary[];
+      /** 当前会话终端最近一条前台命令的状态（从未跑过则 null）。 */
+      terminalRun: TerminalRunState | null;
     } & UiState)
   | ({ type: "config" } & UiState)
   | { type: "turnStart"; prompt: string; attachments?: Attachment[] }
   | { type: "event"; event: ChatEvent }
   | ({ type: "reset"; conversationId: string; title?: string } & UiState)
   | { type: "notice"; text: string; tone?: NoticeTone }
+  | { type: "terminalRun"; run: TerminalRunState | null }
   | { type: "sessions"; sessions: SessionSummary[]; activeConversationId: string }
   | {
       type: "contextSuggestions";
@@ -179,6 +211,8 @@ export type WebviewMessage =
   | { type: "ready" }
   | { type: "send"; text: string; attachments?: Attachment[] }
   | { type: "cancel" }
+  | { type: "interruptTerminal" }
+  | { type: "revealTerminal" }
   | { type: "newConversation" }
   | { type: "switchSession"; conversationId: string }
   | { type: "renameSession"; conversationId: string; title: string }

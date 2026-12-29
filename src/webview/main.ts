@@ -8,6 +8,7 @@ import type {
   HostMessage,
   NoticeTone,
   SessionSummary,
+  TerminalRunState,
   TurnRecord,
   UiState,
   WebviewMessage,
@@ -48,6 +49,15 @@ const sessionsPanelEl = requireEl("sessionsPanel");
 const sessionsListEl = requireEl("sessionsList");
 const attachmentsBarEl = requireEl("attachmentsBar");
 const contextMenuEl = requireEl("contextMenu");
+const terminalBarEl = requireEl("terminalBar");
+const terminalToggleBtn = requireEl<HTMLButtonElement>("terminalToggleBtn");
+const terminalCaretEl = requireEl("terminalCaret");
+const terminalLiveEl = requireEl("terminalLive");
+const terminalCommandEl = requireEl("terminalCommand");
+const terminalElapsedEl = requireEl("terminalElapsed");
+const terminalRevealBtn = requireEl<HTMLButtonElement>("terminalRevealBtn");
+const terminalStopBtn = requireEl<HTMLButtonElement>("terminalStopBtn");
+const terminalOutputEl = requireEl<HTMLPreElement>("terminalOutput");
 
 // ---------------------------------------------------------------- DOM 小工具
 
@@ -205,7 +215,7 @@ function showEmpty(): void {
     <ul>
       <li>在下方输入消息开始对话。</li>
       <li>写 / 删文件会直接落盘并在对话里出现变更卡片，可事后 Keep（确认）或 Undo（回滚）。</li>
-      <li>命令在可见终端里执行。</li>
+      <li>命令在会话终端里执行；顶部「会话终端」条可展开看输出、打开终端或终止。</li>
       <li>命令面板可打开「查看本次请求的 payload」「查看交互明细」。</li>
     </ul>`;
   messagesEl.append(box);
@@ -241,6 +251,67 @@ function setStatus(text: string | null): void {
   }
   statusEl.classList.remove("hidden");
   statusTextEl.textContent = text;
+}
+
+// ---------------------------------------------------------------- 会话终端条
+
+let terminalRun: TerminalRunState | null = null;
+let terminalOutputExpanded = false;
+
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function formatTerminalResult(run: TerminalRunState): string {
+  const duration = Math.max(0, (run.endedAt ?? Date.now()) - run.startedAt);
+  const spent = duration < 10_000 ? `${(duration / 1000).toFixed(1)}s` : formatElapsed(duration);
+  if (run.interrupted) return `已中断 · ${spent}`;
+  if (typeof run.exitCode === "number") {
+    return `${run.exitCode === 0 ? "✓" : "✗"} ${spent} · 退出码 ${run.exitCode}`;
+  }
+  return `已结束 · ${spent}`;
+}
+
+function renderTerminalBar(): void {
+  if (!terminalRun) {
+    terminalBarEl.classList.add("hidden");
+    terminalBarEl.classList.remove("is-finished");
+    terminalOutputEl.classList.add("hidden");
+    terminalOutputEl.textContent = "";
+    terminalCommandEl.textContent = "";
+    terminalElapsedEl.textContent = "";
+    return;
+  }
+  const running = terminalRun.running;
+  terminalBarEl.classList.remove("hidden");
+  terminalBarEl.classList.toggle("is-finished", !running);
+  terminalBarEl.title = terminalRun.terminalName ? `本会话终端：${terminalRun.terminalName}` : "本会话终端";
+  terminalCommandEl.textContent = terminalRun.command;
+  terminalCommandEl.title = terminalRun.command;
+  terminalElapsedEl.textContent = running
+    ? formatElapsed(Date.now() - terminalRun.startedAt)
+    : formatTerminalResult(terminalRun);
+  terminalLiveEl.classList.toggle("hidden", !running);
+  terminalStopBtn.classList.toggle("hidden", !running);
+  const output = terminalRun.output ?? "";
+  terminalOutputEl.textContent = output.trim() ? output : "（暂无输出）";
+  terminalOutputEl.classList.toggle("hidden", !terminalOutputExpanded);
+  terminalToggleBtn.setAttribute("aria-expanded", String(terminalOutputExpanded));
+  terminalToggleBtn.setAttribute(
+    "aria-label",
+    `${terminalOutputExpanded ? "折叠" : "展开"}终端输出：${truncate(terminalRun.command, 120)}`,
+  );
+  terminalCaretEl.classList.toggle("collapsed", !terminalOutputExpanded);
+  if (terminalOutputExpanded) terminalOutputEl.scrollTop = terminalOutputEl.scrollHeight;
+}
+
+function setTerminalRun(run: TerminalRunState | null): void {
+  const previous = terminalRun;
+  terminalRun = run;
+  // 新命令开始（或清空）时回到折叠状态；同一命令的运行中 → 已结束保持用户的展开选择。
+  if (!run || (previous !== null && previous.command !== run.command)) terminalOutputExpanded = false;
+  renderTerminalBar();
 }
 
 function formatContextWindow(tokens: number): string {
@@ -1309,6 +1380,7 @@ function applyInit(message: Extract<HostMessage, { type: "init" }>): void {
   changeCards.clear();
   refreshChangesBar();
   updateUiState(message);
+  setTerminalRun(message.terminalRun ?? null);
   activeSessionId = message.conversationId;
   sessionTitle = message.title || DEFAULT_SESSION_TITLE;
   sessions = message.sessions ?? [];
@@ -1333,6 +1405,7 @@ function applyReset(message: Extract<HostMessage, { type: "reset" }>): void {
   setRunning(false);
   setStatus(null);
   updateUiState(message);
+  setTerminalRun(null);
   activeSessionId = message.conversationId;
   if (message.title) sessionTitle = message.title;
   renderSessionTitle();
@@ -1372,6 +1445,9 @@ window.addEventListener("message", (event: MessageEvent) => {
       break;
     case "notice":
       appendNotice(message.text, message.tone ?? "info");
+      break;
+    case "terminalRun":
+      setTerminalRun(message.run);
       break;
   }
 });
@@ -1469,6 +1545,17 @@ inputEl.addEventListener("paste", (event) => {
 });
 
 stopBtn.addEventListener("click", () => post({ type: "cancel" }));
+
+terminalToggleBtn.addEventListener("click", () => {
+  terminalOutputExpanded = !terminalOutputExpanded;
+  renderTerminalBar();
+});
+terminalRevealBtn.addEventListener("click", () => post({ type: "revealTerminal" }));
+terminalStopBtn.addEventListener("click", () => post({ type: "interruptTerminal" }));
+
+window.setInterval(() => {
+  if (terminalRun?.running) terminalElapsedEl.textContent = formatElapsed(Date.now() - terminalRun.startedAt);
+}, 1000);
 
 newBtn.addEventListener("click", () => {
   closeSessionsPanel();

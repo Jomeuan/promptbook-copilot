@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import { resolveChangeBatch, sealChangeBatch } from "../rpc/hostTools";
+import { resolveChangeBatch, revealSessionTerminal, sealChangeBatch } from "../rpc/hostTools";
 import type { CoreSupervisor } from "../rpc/supervisor";
 import {
   buildWorkspaceContext,
@@ -16,6 +16,7 @@ import type {
   FileChange,
   HostMessage,
   SessionSummary,
+  TerminalRunState,
   TurnRecord,
   UiState,
 } from "./protocol";
@@ -67,6 +68,8 @@ export class ChatController implements vscode.Disposable {
   private readonly runByRunId = new Map<string, ActiveRun>();
   /** 磁盘已知会话摘要（来自 `session.list`，内存会话会覆盖它）。 */
   private knownSessions = new Map<string, SessionSummary>();
+  /** 各会话终端里正在运行的前台命令（归一化 conversationId → 状态）。 */
+  private readonly terminalRuns = new Map<string, TerminalRunState>();
   private post?: (message: HostMessage) => void;
   private readonly notificationSub: vscode.Disposable;
 
@@ -120,6 +123,7 @@ export class ChatController implements vscode.Disposable {
       running: this.isRunning,
       turns: session?.turns ?? [],
       sessions: this.sessionSummaries(),
+      terminalRun: this.terminalRuns.get(terminalStateKey(this.conversationId)) ?? null,
       ...this.uiState(),
     };
   }
@@ -378,6 +382,46 @@ export class ChatController implements vscode.Disposable {
     event.changes = changes.map((item) => ({ ...item }));
     if (session.conversationId === this.conversationId) {
       this.post?.({ type: "event", event: this.snapshotChanges(event) });
+    }
+  }
+
+  // ---------------------------------------------------------------- 会话终端条
+
+  /** 宿主上报会话终端前台命令的开始 / 输出更新 / 结束（结束态保留；`null` 才清空）。 */
+  publishTerminalRun(run: TerminalRunState | null, conversationId?: string): void {
+    const key = terminalStateKey(conversationId ?? run?.conversationId ?? "");
+    if (run) this.terminalRuns.set(key, run);
+    else this.terminalRuns.delete(key);
+    if (key !== terminalStateKey(this.conversationId)) return;
+    this.post?.({ type: "terminalRun", run });
+  }
+
+  /** 顶部终端条的「终止」：向该会话终端发 Ctrl-C，只中断这条前台命令（Run 继续）。 */
+  async interruptTerminal(): Promise<void> {
+    try {
+      const peer = await this.supervisor.ensure();
+      const result = await peer.request<{ interrupted?: boolean; reason?: string }>(
+        "host.terminal.interrupt",
+        { conversationId: this.conversationId },
+      );
+      if (!result.interrupted) {
+        this.post?.({
+          type: "notice",
+          tone: "info",
+          text: result.reason ?? "没有正在执行的命令。",
+        });
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.log.warn(`中断终端失败：${detail}`);
+      this.post?.({ type: "notice", tone: "warn", text: `中断终端失败：${detail}` });
+    }
+  }
+
+  /** 顶部终端条的「打开终端」：用户点名才显式显示该会话终端。 */
+  revealTerminal(): void {
+    if (!revealSessionTerminal(this.conversationId)) {
+      this.post?.({ type: "notice", tone: "info", text: "当前会话没有可显示的终端。" });
     }
   }
 
@@ -724,6 +768,11 @@ export class ChatController implements vscode.Disposable {
       .then((peer) => peer.request("chat.cancel", { runId }, 15_000))
       .catch(() => undefined);
   }
+}
+
+/** 与宿主 hostTools.terminalKey 保持一致：空值归到 default。 */
+function terminalStateKey(conversationId: string): string {
+  return conversationId.trim() || "default";
 }
 
 /** 去重附件：图片保留全部；文件 / 选区按 kind + path/name 去重。 */

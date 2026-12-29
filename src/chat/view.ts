@@ -82,6 +82,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       case "cancel":
         await this.controller.cancel();
         break;
+      case "interruptTerminal":
+        await this.controller.interruptTerminal();
+        break;
+      case "revealTerminal":
+        this.controller.revealTerminal();
+        break;
       case "newConversation":
         await this.controller.newConversation();
         break;
@@ -168,6 +174,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           <button id="stopBtn" class="icon-btn stop hidden" type="button" title="终止本轮与后台任务" aria-label="终止">■</button>
         </div>
       </header>
+      <div id="terminalBar" class="terminal-bar hidden" role="region" aria-label="本会话终端">
+        <div class="terminal-bar-head">
+          <button id="terminalToggleBtn" class="terminal-toggle" type="button" aria-expanded="false" aria-controls="terminalOutput" title="展开 / 折叠终端输出">
+            <span id="terminalCaret" class="terminal-caret" aria-hidden="true">▾</span>
+            <span id="terminalLive" class="terminal-live" aria-hidden="true"></span>
+            <span class="terminal-prompt" aria-hidden="true">$</span>
+            <code id="terminalCommand" class="terminal-command"></code>
+          </button>
+          <span id="terminalElapsed" class="terminal-elapsed"></span>
+          <button id="terminalRevealBtn" class="terminal-btn" type="button" title="在 VS Code 终端中打开">打开终端</button>
+          <button id="terminalStopBtn" class="terminal-btn danger" type="button" title="向终端发送 Ctrl-C，中断当前命令">终止</button>
+        </div>
+        <pre id="terminalOutput" class="terminal-output hidden" tabindex="0" aria-label="终端输出"></pre>
+      </div>
       <div id="sessionsPanel" class="sessions-panel hidden">
         <div class="sessions-head">
           <span>会话列表</span>

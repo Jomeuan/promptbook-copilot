@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { FileChange, FileChangeKind, FileChangeStatus } from "../chat/protocol";
+import type { FileChange, FileChangeKind, FileChangeStatus, TerminalRunState } from "../chat/protocol";
 import { createOutputDecoder } from "./outputEncoding";
 import type { RpcPeer } from "./peer";
 
@@ -45,6 +45,19 @@ export interface ChangeUi {
   /** 写入已落盘：新增 / 更新该批次的变更卡片。`conversationId` 用于路由到对应会话。 */
   publishChanges(batchId: string, changes: FileChange[], conversationId?: string): void;
 }
+
+/**
+ * 会话终端运行状态回调：由 ChatController 实现。
+ *
+ * 顶部「会话终端」条不靠弹 VS Code 终端来告知，而由宿主在 `runInTerminal`
+ * 的生命周期里上报（开始 / 输出更新 / 结束；结束后保留结束态）。
+ */
+export interface TerminalUi {
+  /** 会话终端的前台命令状态；`null` 表示该会话终端已空闲。 */
+  publishTerminalRun(run: TerminalRunState | null, conversationId?: string): void;
+}
+
+export type HostUi = ChangeUi & TerminalUi;
 
 /** 模块级共享：内核重启时只换 peer，文档内容提供器只注册一次。 */
 const proposals = new Map<string, Proposal>();
@@ -436,6 +449,12 @@ function terminalKey(conversationId: string | undefined): string {
   return key || "default";
 }
 
+/** 会话终端在 VS Code 终端面板里的名字（与终端标签页一致，也显示在顶部终端条上）。 */
+function sessionTerminalName(conversationId: string | undefined): string {
+  const key = terminalKey(conversationId);
+  return key === "default" ? "Promptbook Copilot" : `Promptbook Copilot · ${key.slice(0, 8)}`;
+}
+
 function getSessionTerminal(conversationId: string | undefined, cwd: string | undefined): vscode.Terminal {
   const key = terminalKey(conversationId);
   const current = sessionTerminals.get(key);
@@ -443,16 +462,28 @@ function getSessionTerminal(conversationId: string | undefined, cwd: string | un
   if (!current || current.terminal.exitStatus !== undefined || cwdChanged) {
     current?.terminal.dispose();
     const terminal = vscode.window.createTerminal({
-      name: key === "default" ? "Promptbook Copilot" : `Promptbook Copilot · ${key.slice(0, 8)}`,
+      name: sessionTerminalName(conversationId),
       cwd,
+      // 必须显式指定 Panel：用户设置 terminal.integrated.defaultLocation="editor" 时，
+      // 不传 location 的 createTerminal 会在内部走 editor 分支（_terminalEditorService.openEditor）
+      // 直接打开终端编辑器并抢走焦点 —— 哪怕我们一次 show() 都没调。
+      // 传 Panel 只是在终端面板里建组，不显示面板、不抢焦点。
+      location: vscode.TerminalLocation.Panel,
     });
-    // 只在新建时以 preserveFocus 露出终端一次，保证 Shell Integration 初始化且不抢焦点。
-    // 复用终端时绝不再调用 `show()`：命令是异步跑的，用户正在编辑/切标签时弹终端
-    // 会强行把焦点和面板抢回去，体验极差。
-    terminal.show(true);
+    // 不再自动 `show()`：命令异步跑，用户正在编辑/切标签时弹终端会把焦点和面板
+    // 抢回去。顶部「会话终端」条会展示这条命令（展开看输出 / 打开终端 / 终止），
+    // 只有用户主动点「打开终端」时才通过 revealSessionTerminal 显式 show。
     sessionTerminals.set(key, { terminal, cwd });
   }
   return sessionTerminals.get(key)!.terminal;
+}
+
+/** 用户显式点「打开终端」时才 show：会切到终端面板并聚焦该终端标签。 */
+export function revealSessionTerminal(conversationId: string | undefined): boolean {
+  const entry = sessionTerminals.get(terminalKey(conversationId));
+  if (!entry) return false;
+  entry.terminal.show();
+  return true;
 }
 
 export function disposeSessionTerminal(): void {
@@ -491,7 +522,7 @@ function ensureProviders(): vscode.Disposable[] {
 export function registerHostTools(
   peer: RpcPeer,
   log: vscode.LogOutputChannel,
-  ui?: ChangeUi,
+  ui?: HostUi,
 ): vscode.Disposable[] {
   const registrations = ensureProviders();
   registrations.push(
@@ -500,6 +531,8 @@ export function registerHostTools(
         if (entry.terminal === terminal) {
           sessionTerminals.delete(key);
           activeExecutions.delete(key);
+          // 终端没了，顶部「会话终端」条里那条状态也一并清掉。
+          ui?.publishTerminalRun(null, key);
         }
       }
       // 后台任务与会话终端解耦（独立进程组），关终端不影响它们；
@@ -599,7 +632,7 @@ export function registerHostTools(
       return { started: true, taskId, logPath };
     }
 
-    return runInTerminal(conversationId, command, cwd, log);
+    return runInTerminal(conversationId, command, cwd, log, ui);
   });
 
   peer.handle("host.terminal.interrupt", async (raw) => {
@@ -639,7 +672,7 @@ export function registerHostTools(
     const folder = vscode.workspace.workspaceFolders?.[0];
     const cwd = params.cwd ? path.resolve(folder?.uri.fsPath ?? process.cwd(), params.cwd) : folder?.uri.fsPath;
 
-    return runInTerminal("", command, cwd, log);
+    return runInTerminal("", command, cwd, log, ui);
   });
 
   return registrations;
@@ -706,125 +739,182 @@ async function runInTerminal(
   command: string,
   cwd: string | undefined,
   log: vscode.LogOutputChannel,
+  ui?: HostUi,
 ): Promise<{ exitCode: number | null; output: string; interrupted?: boolean }> {
   const key = terminalKey(conversationId);
-  const shellPath =
-    vscode.env.shell || process.env["SHELL"] || (process.platform === "win32" ? process.env["ComSpec"] ?? "cmd.exe" : "/bin/sh");
+  const terminalName = sessionTerminalName(conversationId);
+  const startedAt = Date.now();
+  let latestOutput = "";
+  let lastPublished = 0;
+  // 顶部「会话终端」条的状态源：开始（running:true）→ 输出更新（节流）→ 结束（running:false，保留）。
+  const emit = (patch: Partial<TerminalRunState>): void => {
+    if (!ui) return;
+    ui.publishTerminalRun(
+      { conversationId: key, command, cwd, terminalName, startedAt, running: true, ...patch },
+      key,
+    );
+  };
+  const publish = (force = false): void => {
+    const now = Date.now();
+    if (!force && now - lastPublished < 250) return;
+    lastPublished = now;
+    emit({ running: true, output: latestOutput.slice(-4000) });
+  };
+  publish(true);
 
-  // cmd.exe 没有 Shell Integration（VS Code 只给 bash / zsh / fish / PowerShell 注入）：
-  // 走 waitForIntegration 只会白等 2.5 秒再降级，还先建后毁一个终端。直接走 spawn。
-  if (isCmdShell(shellPath)) {
-    return runWithSpawn(command, cwd);
-  }
+  let outcome: { exitCode: number | null; output: string; interrupted?: boolean } | undefined;
+  let terminalAlive = false;
+  try {
+    const shellPath =
+      vscode.env.shell || process.env["SHELL"] || (process.platform === "win32" ? process.env["ComSpec"] ?? "cmd.exe" : "/bin/sh");
 
-  const terminal = getSessionTerminal(conversationId, cwd);
-
-  const integration = await waitForIntegration(terminal, 2500);
-  if (!integration) {
-    log.warn(`该终端没有 Shell Integration（shell=${shellPath}），降级到后台进程`);
-    terminal.dispose();
-    sessionTerminals.delete(key);
-    return runWithSpawn(command, cwd);
-  }
-
-  const wireCommand = toSingleLineCommand(command, shellPath);
-
-  return new Promise((resolve, reject) => {
-    let output = "";
-    let settled = false;
-    let requested = false;
-    // `executeCommand` 返回的对象；extHost 成功关联时它就是真正执行中的 execution。
-    let returned: vscode.TerminalShellExecution | undefined;
-    // 从 start 事件里锁定的「真正执行中」的 execution。
-    let observed: vscode.TerminalShellExecution | undefined;
-    let reading: vscode.TerminalShellExecution | undefined;
-    let timer: NodeJS.Timeout | undefined;
-    let startListener: vscode.Disposable | undefined;
-    let endListener: vscode.Disposable | undefined;
-    let closeListener: vscode.Disposable | undefined;
-    const finish = (exitCode: number | null, interrupted = false): void => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      startListener?.dispose();
-      endListener?.dispose();
-      closeListener?.dispose();
-      if (activeExecutions.get(key) === interrupt) activeExecutions.delete(key);
-      resolve({ exitCode, output, interrupted });
-    };
-    const interrupt = (): void => {
-      // Ctrl-C 中断进程组；用户也可以直接在终端里按 Ctrl-C。
-      terminal.sendText("\u0003", false);
-      finish(null, true);
-    };
-    activeExecutions.set(key, interrupt);
-
-    const consume = (exec: vscode.TerminalShellExecution): void => {
-      if (reading === exec) return;
-      reading = exec;
-      void (async () => {
-        try {
-          for await (const chunk of exec.read()) {
-            output += chunk;
-            if (output.length > 200_000) output = output.slice(-200_000);
-          }
-        } catch (error) {
-          log.warn(`读取终端输出失败：${error instanceof Error ? error.message : String(error)}`);
-        }
-      })();
-    };
-
-    const matches = (event: vscode.TerminalShellExecutionEndEvent): boolean =>
-      event.terminal === terminal &&
-      ((observed !== undefined && event.execution === observed) ||
-        (returned !== undefined && event.execution === returned) ||
-        normalizeCommandLine(event.execution.commandLine?.value ?? "") === normalizeCommandLine(wireCommand));
-
-    // 监听先于 executeCommand 注册，避免极快命令的 start/end 事件抢在监听器之前。
-    //
-    // 为什么还要用 start 事件锁定 execution：当 shell 上报的命令行与 API 传入的不完全一致时
-    // （bash 在 history 不可验证时只上报 `&&`/`;` 列表的第一个简单命令，或别名展开后不同
-    // 等），extHost 会给这次执行新建 execution 对象。此时 `executeCommand` 返回的对象既
-    // 不等于 end 事件里的对象、也收不到任何输出 —— 表现就是命令已经跑完、prompt 已经回来，
-    // 但 Promise 永远不 resolve、模型卡在下一步之前。以「请求后该终端的第一个 start」为准
-    // 绑定实际执行对象，输出与结束事件都能对上，不再依赖命令行文本比较。
-    startListener = vscode.window.onDidStartTerminalShellExecution((event) => {
-      if (event.terminal !== terminal) return;
-      if (settled || !requested || observed !== undefined) return;
-      observed = event.execution;
-      if (returned !== undefined && observed !== returned) {
-        log.info(
-          `终端 start 事件与 executeCommand 返回对象不一致，按事件绑定：` +
-            `${observed.commandLine?.value?.slice(0, 160) ?? "?"}`,
-        );
-      }
-      consume(observed);
-    });
-    endListener = vscode.window.onDidEndTerminalShellExecution((event) => {
-      if (!matches(event)) return;
-      finish(event.exitCode ?? null);
-    });
-    closeListener = vscode.window.onDidCloseTerminal((closed) => {
-      if (closed === terminal) finish(null);
-    });
-
-    requested = true;
-    try {
-      returned = integration.executeCommand(wireCommand);
-    } catch (error) {
-      startListener.dispose();
-      endListener.dispose();
-      closeListener.dispose();
-      if (activeExecutions.get(key) === interrupt) activeExecutions.delete(key);
-      reject(error);
-      return;
+    // cmd.exe 没有 Shell Integration（VS Code 只给 bash / zsh / fish / PowerShell 注入）：
+    // 走 waitForIntegration 只会白等 2.5 秒再降级，还先建后毁一个终端。直接走 spawn。
+    if (isCmdShell(shellPath)) {
+      const spawned = await runWithSpawn(command, cwd);
+      outcome = spawned;
+      return spawned;
     }
 
-    timer = setTimeout(() => {
-      log.warn(`命令超时：${command}`);
-      finish(null);
-    }, 600_000);
-  });
+    const terminal = getSessionTerminal(conversationId, cwd);
+    terminalAlive = true;
+
+    let integration = await waitForIntegration(terminal, 2500);
+    if (!integration) {
+      // 极少数环境（旧版 VS Code / 隐藏终端不注入 Shell Integration）：以 preserveFocus
+      // 兜底露出终端一次让它初始化，仍不抢键盘焦点；只有这一步会显示终端面板。
+      log.info("[terminal] 未拿到 Shell Integration，terminal.show(true) 兜底初始化");
+      terminal.show(true);
+      integration = await waitForIntegration(terminal, 2500);
+    }
+    if (!integration) {
+      log.warn(`该终端没有 Shell Integration（shell=${shellPath}），降级到后台进程`);
+      terminal.dispose();
+      sessionTerminals.delete(key);
+      terminalAlive = false;
+      const spawned = await runWithSpawn(command, cwd);
+      outcome = spawned;
+      return spawned;
+    }
+
+    const wireCommand = toSingleLineCommand(command, shellPath);
+
+    const result = await new Promise<{ exitCode: number | null; output: string; interrupted?: boolean }>((resolve, reject) => {
+      let output = "";
+      let settled = false;
+      let requested = false;
+      // `executeCommand` 返回的对象；extHost 成功关联时它就是真正执行中的 execution。
+      let returned: vscode.TerminalShellExecution | undefined;
+      // 从 start 事件里锁定的「真正执行中」的 execution。
+      let observed: vscode.TerminalShellExecution | undefined;
+      let reading: vscode.TerminalShellExecution | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      let startListener: vscode.Disposable | undefined;
+      let endListener: vscode.Disposable | undefined;
+      let closeListener: vscode.Disposable | undefined;
+      const finish = (exitCode: number | null, interrupted = false): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        startListener?.dispose();
+        endListener?.dispose();
+        closeListener?.dispose();
+        if (activeExecutions.get(key) === interrupt) activeExecutions.delete(key);
+        resolve({ exitCode, output, interrupted });
+      };
+      const interrupt = (): void => {
+        // Ctrl-C 中断进程组；用户也可以直接在终端里按 Ctrl-C。
+        terminal.sendText("\u0003", false);
+        finish(null, true);
+      };
+      activeExecutions.set(key, interrupt);
+
+      const consume = (exec: vscode.TerminalShellExecution): void => {
+        if (reading === exec) return;
+        reading = exec;
+        void (async () => {
+          try {
+            for await (const chunk of exec.read()) {
+              if (settled) break;
+              output += chunk;
+              if (output.length > 200_000) output = output.slice(-200_000);
+              latestOutput = output;
+              publish();
+            }
+          } catch (error) {
+            log.warn(`读取终端输出失败：${error instanceof Error ? error.message : String(error)}`);
+          }
+        })();
+      };
+
+      const matches = (event: vscode.TerminalShellExecutionEndEvent): boolean =>
+        event.terminal === terminal &&
+        ((observed !== undefined && event.execution === observed) ||
+          (returned !== undefined && event.execution === returned) ||
+          normalizeCommandLine(event.execution.commandLine?.value ?? "") === normalizeCommandLine(wireCommand));
+
+      // 监听先于 executeCommand 注册，避免极快命令的 start/end 事件抢在监听器之前。
+      //
+      // 为什么还要用 start 事件锁定 execution：当 shell 上报的命令行与 API 传入的不完全一致时
+      // （bash 在 history 不可验证时只上报 `&&`/`;` 列表的第一个简单命令，或别名展开后不同
+      // 等），extHost 会给这次执行新建 execution 对象。此时 `executeCommand` 返回的对象既
+      // 不等于 end 事件里的对象、也收不到任何输出 —— 表现就是命令已经跑完、prompt 已经回来，
+      // 但 Promise 永远不 resolve、模型卡在下一步之前。以「请求后该终端的第一个 start」为准
+      // 绑定实际执行对象，输出与结束事件都能对上，不再依赖命令行文本比较。
+      startListener = vscode.window.onDidStartTerminalShellExecution((event) => {
+        if (event.terminal !== terminal) return;
+        if (settled || !requested || observed !== undefined) return;
+        observed = event.execution;
+        if (returned !== undefined && observed !== returned) {
+          log.info(
+            `终端 start 事件与 executeCommand 返回对象不一致，按事件绑定：` +
+              `${observed.commandLine?.value?.slice(0, 160) ?? "?"}`,
+          );
+        }
+        consume(observed);
+      });
+      endListener = vscode.window.onDidEndTerminalShellExecution((event) => {
+        if (!matches(event)) return;
+        finish(event.exitCode ?? null);
+      });
+      closeListener = vscode.window.onDidCloseTerminal((closed) => {
+        if (closed === terminal) finish(null);
+      });
+
+      requested = true;
+      try {
+        returned = integration.executeCommand(wireCommand);
+      } catch (error) {
+        startListener.dispose();
+        endListener.dispose();
+        closeListener.dispose();
+        if (activeExecutions.get(key) === interrupt) activeExecutions.delete(key);
+        reject(error);
+        return;
+      }
+
+      timer = setTimeout(() => {
+        log.warn(`命令超时：${command}`);
+        finish(null);
+      }, 600_000);
+    });
+    outcome = result;
+    return result;
+  } finally {
+    if (outcome && terminalAlive) {
+      // 跑完不置 null：把「已结束」的状态留在条上（命令 / 耗时 / 退出码 / 最后输出），
+      // 这样该会话的终端在 UI 上一直看得到，而不是一闪而过。
+      emit({
+        running: false,
+        endedAt: Date.now(),
+        exitCode: outcome.exitCode,
+        interrupted: outcome.interrupted ?? false,
+        output: outcome.output.slice(-4000),
+      });
+    } else {
+      ui?.publishTerminalRun(null, key);
+    }
+  }
 }
 
 /** bash / zsh 在非 tty 下开 `-i` 会多打这两行，属噪声，过滤掉别污染日志尾巴。 */
