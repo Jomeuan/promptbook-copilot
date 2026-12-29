@@ -476,6 +476,26 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* 步骤组里的模型旁白：content 与 tool_calls 同现时，这句不是最终答复。 */
+.step-text {
+  padding: 2px 4px 0;
+  color: var(--vscode-foreground, #cccccc);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.step-text > :first-child {
+  margin-top: 0;
+}
+
+.step-text > :last-child {
+  margin-bottom: 0;
+}
+
+.step-text p {
+  margin: 0 0 4px;
+}
+
 /* ---------------------------------------------------------------- 步骤折叠组 */
 
 /* Copilot Chat 式的「已完成 N 步」折叠行：默认折叠，展开后才物化里面的步骤卡片。 */

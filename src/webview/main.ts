@@ -98,7 +98,10 @@ function scrollToBottom(force = false): void {
 // ---------------------------------------------------------------- 状态
 
 interface TextRender {
+  /** 承载 markdown 的正文节点。 */
   el: HTMLElement;
+  /** 包住 el 的 .msg.assistant 容器：旁白被收进步骤组时要整个摘掉。 */
+  wrapper: HTMLElement;
   text: string;
   scheduled: boolean;
 }
@@ -112,7 +115,7 @@ interface OpenTool {
 
 /** 步骤组里的一项：只存原始载荷，展开时才建 DOM。 */
 interface StepItem {
-  kind: "reasoning" | "tool_call" | "tool_result" | "notice" | "task";
+  kind: "reasoning" | "text" | "tool_call" | "tool_result" | "notice" | "task";
   text?: string;
   tone?: NoticeTone;
   cancelAction?: boolean;
@@ -350,6 +353,23 @@ function endText(target: TurnState): void {
   target.lastText = undefined;
 }
 
+/**
+ * 把刚流出来的 assistant 正文收进「过程」步骤组。
+ *
+ * 模型调工具的那一步常同时带 content 和 tool_calls（如「我来排查一下…」这类旁白）。
+ * 这句不是最终答复，留在正文里会夹在步骤组中间、看起来像模型半路吐了句答案。
+ * tool_call 到来时把它从正文摘掉，作为步骤项放进步骤组，折叠后随过程一起收起。
+ */
+function demoteTextToStep(target: TurnState): void {
+  const item = target.lastText;
+  if (!item) return;
+  target.lastText = undefined;
+  item.scheduled = false;
+  item.wrapper.remove();
+  const text = item.text.trim();
+  if (text) recordStep(target, { kind: "text", text });
+}
+
 function scheduleTextRender(target: TurnState, item: TextRender): void {
   if (item.scheduled) return;
   item.scheduled = true;
@@ -367,7 +387,7 @@ function appendDelta(target: TurnState, text: string): void {
     const body = el("div", "md");
     wrapper.append(body);
     append(wrapper);
-    target.lastText = { el: body, text: "", scheduled: false };
+    target.lastText = { el: body, wrapper, text: "", scheduled: false };
   }
   target.lastText.text += text;
   scheduleTextRender(target, target.lastText);
@@ -384,6 +404,13 @@ function buildReasoningCard(text: string): { el: HTMLDetailsElement; body: HTMLE
   body.textContent = text;
   details.append(summary, body);
   return { el: details, body };
+}
+
+/** 步骤组里的一段模型旁白（content 与 tool_calls 同现时从正文收进来的那句）。 */
+function buildStepText(text: string): HTMLElement {
+  const node = el("div", "step-text md");
+  node.innerHTML = renderMarkdown(text);
+  return node;
 }
 
 /**
@@ -451,6 +478,10 @@ function renderStepItem(group: StepGroup, item: StepItem): void {
       const card = buildReasoningCard(item.text ?? "");
       item.body = card.body;
       group.body.append(card.el);
+      break;
+    }
+    case "text": {
+      group.body.append(buildStepText(item.text ?? ""));
       break;
     }
     case "tool_call": {
@@ -915,7 +946,8 @@ function applyEvent(event: ChatEvent): void {
       break;
     }
     case "tool_call": {
-      endText(target);
+      // content 与 tool_calls 同现：这句 content 是过程旁白，不是正文。
+      demoteTextToStep(target);
       setStatus(`执行工具 ${event.name ?? ""}…`);
       target.toolsUsed += 1;
       recordStep(target, { kind: "tool_call", event });
