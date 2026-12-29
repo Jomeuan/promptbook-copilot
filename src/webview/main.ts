@@ -125,7 +125,8 @@ interface StepItem {
 
 /**
  * 一轮的「过程」折叠组（对齐 Copilot Chat 的 “Completed N steps” 行）。
- * 默认折叠：折叠期间只攒事件、不建任何子节点；用户展开时才一次性物化 DOM。
+ * 已结束的轮次默认折叠：折叠期间只攒事件、不建任何子节点；用户展开时才一次性物化 DOM。
+ * 正在运行的轮次（最后一个）默认展开，等它结束（最终答复 / 中止 / 出错）再折叠。
  */
 interface StepGroup {
   details: HTMLDetailsElement;
@@ -164,6 +165,8 @@ interface TurnState {
   shownTasks: Set<string>;
   lastText?: TextRender;
   done: boolean;
+  /** 是否是当前正在运行的轮次（历史重放里只有最后一个、且 run 还没结束的轮次为 true）。 */
+  live: boolean;
   /** 本轮「过程」折叠组：首次出现步骤事件时创建。 */
   stepGroup?: StepGroup;
   /** 本轮 critic 等 hook 模型调用的累计 usage。 */
@@ -312,7 +315,7 @@ function renderAttachmentItems(container: HTMLElement, attachments?: Attachment[
   container.append(box);
 }
 
-function startTurn(prompt: string, attachments?: Attachment[]): void {
+function startTurn(prompt: string, attachments?: Attachment[], live = false): void {
   const userEl = el("div", "msg user");
   if (prompt) userEl.append(el("div", "user-text", prompt));
   renderAttachmentItems(userEl, attachments);
@@ -327,6 +330,7 @@ function startTurn(prompt: string, attachments?: Attachment[]): void {
     routerSelected: [],
     shownTasks: new Set(),
     done: false,
+    live,
     hookCalls: 0,
     hookUsage: { prompt: 0, completion: 0, cached: 0 },
   };
@@ -401,6 +405,12 @@ function refreshStepSummary(target: TurnState): void {
   if (group.meta.textContent !== meta) group.meta.textContent = meta;
 }
 
+/** 轮次结束（最终答复 / 中止 / 出错）后折叠步骤组。 */
+function collapseStepGroup(target: TurnState): void {
+  const group = target.stepGroup;
+  if (group && group.details.open) group.details.open = false;
+}
+
 function ensureStepGroup(target: TurnState): StepGroup {
   if (target.stepGroup) return target.stepGroup;
   const details = el("details", "card steps");
@@ -415,6 +425,8 @@ function ensureStepGroup(target: TurnState): StepGroup {
     if (details.open) materializeSteps(group);
   });
   target.stepGroup = group;
+  // 正在运行的轮次默认展开（展开才会物化步骤 DOM）；结束事件到达时再折叠。
+  if (target.live) details.open = true;
   append(details);
   refreshStepSummary(target);
   return group;
@@ -997,6 +1009,7 @@ function applyEvent(event: ChatEvent): void {
       if (typeof event.steps === "number" && event.steps > 0) target.stepCount = event.steps;
       endText(target);
       refreshStepSummary(target);
+      collapseStepGroup(target);
       appendFooter(target, event);
       setStatus(null);
       setRunning(false);
@@ -1253,8 +1266,8 @@ function maybeSuggestContext(): void {
 
 // ---------------------------------------------------------------- 初始化 / 重放
 
-function renderTurn(record: TurnRecord): void {
-  startTurn(record.prompt, record.attachments);
+function renderTurn(record: TurnRecord, live = false): void {
+  startTurn(record.prompt, record.attachments, live);
   for (const event of record.events) applyEvent(event);
 }
 
@@ -1271,7 +1284,10 @@ function applyInit(message: Extract<HostMessage, { type: "init" }>): void {
   pendingDeleteId = "";
   renderSessions();
   renderSessionTitle();
-  for (const record of message.turns) renderTurn(record);
+  message.turns.forEach((record, index) => {
+    // 只有最后一个且 run 还没结束的那一轮属于「正在运行」，默认展开步骤组。
+    renderTurn(record, message.running && index === message.turns.length - 1);
+  });
   setRunning(message.running);
   setStatus(message.running ? "运行中…" : null);
   if (message.turns.length === 0) showEmpty();
@@ -1312,7 +1328,7 @@ window.addEventListener("message", (event: MessageEvent) => {
       }
       break;
     case "turnStart":
-      startTurn(message.prompt, message.attachments);
+      startTurn(message.prompt, message.attachments, true);
       autoScroll = true;
       scrollToBottom(true);
       break;
