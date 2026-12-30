@@ -14,6 +14,11 @@ dependencies = [
     "pydantic>=2.7",
     "PyYAML>=6.0",
     "mcp>=2.0",
+    # 内容搜索（search_files）的语义模糊匹配：核心必备依赖。
+    "fastembed>=0.10",
+    # fastembed 用 httpx 下载模型；缺 socksio 时遇到 ALL_PROXY=socks5h://… 会 ImportError。
+    "httpx[socks]>=0.27",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]

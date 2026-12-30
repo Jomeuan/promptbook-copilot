@@ -53,6 +53,7 @@ class RunDeps:
     emit: EmitFn
     render_auxiliary_agent: RenderAux
     cancel_tasks_async: Callable[[str, list[str]], None]
+    search_index: Any | None = None
 
 
 def critic_ask(
@@ -320,6 +321,9 @@ async def run_async(deps: RunDeps, prepared: PreparedRun) -> None:
             park_timeout_s=float(config.park_timeout_s),
             task_cancel=lambda ids: deps.cancel_tasks_async(
                 prepared.conversation_id, ids
+            ),
+            file_change_feed=(
+                deps.search_index.refresh if deps.search_index is not None else None
             ),
         )
         result = await loop.run(

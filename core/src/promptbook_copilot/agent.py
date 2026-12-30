@@ -494,6 +494,7 @@ class AgentLoop:
         conversation_id: str = "",
         park_timeout_s: float = 1800.0,
         task_cancel: Callable[[list[str]], None] | None = None,
+        file_change_feed: Callable[[list[str]], None] | None = None,
     ) -> None:
         """`notifier` 非空时启用后台任务 park/wake（§13）。
 
@@ -521,6 +522,7 @@ class AgentLoop:
         self._conversation_id = conversation_id
         self.park_timeout_s = park_timeout_s
         self._task_cancel = task_cancel
+        self._file_change_feed = file_change_feed
         self._emit = emit or (lambda **_: None)
         self._should_cancel = should_cancel or (lambda: False)
         self._instruction_feed = instruction_feed
@@ -894,6 +896,15 @@ class AgentLoop:
             "error": "hook blocked" if status == STATUS_BLOCKED else "",
         }
 
+    def _notify_file_change(self, paths: list[str]) -> None:
+        """post-tool：告诉索引器刚变过的文件（增量刷新，失败不影响主循环）。"""
+        if self._file_change_feed is None:
+            return
+        try:
+            self._file_change_feed(list(paths))
+        except Exception:  # noqa: BLE001 - 索引只是辅助
+            log.debug("文件变更回调失败", exc_info=True)
+
     async def _run_tools(self, state: AgentState) -> dict[str, Any]:
         last = state["messages"][-1]
         if not isinstance(last, AIMessage):
@@ -997,6 +1008,9 @@ class AgentLoop:
                 for path in paths:
                     if path not in writes:
                         writes.append(path)
+            if denial is None and name in ("write_file", "delete_file"):
+                # post-tool：文件变过就增量刷新搜索索引（refresh 自己对比 sha，幂等）。
+                self._notify_file_change(paths)
             self._emit(kind="tool_result", name=name, ok=ok, preview=output[:600])
             tool_message = _tag_message(
                 ToolMessage(

@@ -311,6 +311,17 @@ pre-tool hook 判断的依据。
 - `context_recall`：找回被压缩掉的原文。`ref` 支持 `tool:<call_id>` /
   `msg:<id>` / `run:<id>` / `turn:<id>`（也可直接填 call_id），或
   `query` 子串检索；`limit` 默认 3 最大 10。
+- `search_files`：按内容搜工作区文件。参数 `query` / `mode`（`auto` 先精确
+  后语义 / `exact` / `semantic`）/ `limit` / `regex` / `case_sensitive` /
+  `path`；回执 `matches[]`。
+  - **精确搜索**：用 `rg`（不兼容 `grep`，不照顾 Windows）。
+  - **模糊匹配**：`onnxruntime` + `fastembed` + `intfloat/multilingual-e5-small`。
+  - **边界感知 + token 预算**：先按结构边界切（markdown 标题 / 段落 / 代码块；
+    代码的 `def` / `class` 或空行块）；相邻小块贪心装包到预算 ~480（507 可用，
+    留余量）；单块仍超预算 → 按句子（散文）或按行（代码）递归再切；可加
+    10–15% overlap 留边界上下文。
+  - **索引时机**：pre-turn 和 post-tool（`write_file` / `delete_file`）时按需增量补充索引。
+  - **索引落盘**：`.agents/.search-index/`（manifest + chunks + 向量，已 gitignore）；向量在查询时按需补。
 
 ### mcp
 

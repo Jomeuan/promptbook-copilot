@@ -16,6 +16,7 @@ out/
 # 运行期数据（会话日志、影子 git、请求快照）
 .promptbook-copilot/
 .agents/logs/
+.agents/.search-index/
 test-workspace/
 
 # 本机/编辑器

@@ -21,6 +21,7 @@ from ..rpc import RpcError, RpcPeer
 from ..store import EventLog, JourneyStore
 from ..tasks import Notifier, default_log_dir
 from ..tools import ToolSpec, build_registry, policy_for
+from ..tools.search import SearchIndex
 from ..workspace import Workspace
 from . import assembly, context, runner, storage
 from .assembly import TurnRouter
@@ -41,6 +42,7 @@ class SessionManager:
         self._local = threading.local()
         self._lock = threading.Lock()
         self._workspace = Workspace(config.workspace)
+        self._search_index = SearchIndex(self._workspace)
         self._files = SessionFiles(config.sessions_dir)
         self._host = HostBridge(peer)
         self._policy = policy_for(config.tool_scope)
@@ -60,6 +62,7 @@ class SessionManager:
                 self._current_conversation_id(), self._config.sessions_dir
             ),
             journey_getter=self._current_journey,
+            search_index=self._search_index,
         )
         self._mcp = McpManager()
         self._mcp_warnings: list[str] = []
@@ -75,6 +78,7 @@ class SessionManager:
             emit=self._emit,
             render_auxiliary_agent=self._render_auxiliary_agent,
             cancel_tasks_async=self._cancel_tasks_async,
+            search_index=self._search_index,
         )
 
     # ---------------------------------------------------------------- 每会话状态
@@ -114,6 +118,13 @@ class SessionManager:
     def tool_names(self, agent_name: str | None = None) -> list[str]:
         """`hello` 用：列注册表里的全部工具；装配后的有效工具见 prompt.inspect。"""
         return [spec.name for spec in self._registry.all()]
+
+    def _refresh_search_index(self) -> None:
+        """pre-turn：按需增量刷新内容搜索索引（失败不影响对话）。"""
+        try:
+            self._search_index.refresh()
+        except Exception:  # noqa: BLE001 - 索引只是辅助，不能打挂 chat.start
+            log.warning("search_files 索引刷新失败", exc_info=True)
 
     def _sync_mcp(self) -> None:
         """按 `.agents/mcp/*.json` 重读配置，同步 MCP 连接并把 `mcp__*` 工具换进注册表。"""
@@ -384,6 +395,9 @@ class SessionManager:
         self._conversation_id = conversation_id
         self._agent_name = str(params.get("agent") or self._config.agent)
         self._host.set_conversation(conversation_id)
+
+        # pre-turn：按需增量补 index（在装配 / 发给模型之前）。
+        self._refresh_search_index()
 
         # Router 只在 Turn 开始调用一次；失败 / off 时 only_skills=None（全量索引）。
         try:
