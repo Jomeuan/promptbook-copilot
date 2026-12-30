@@ -237,6 +237,9 @@ const window = {
   },
   setTimeout: (...args) => setTimeout(...args),
   clearTimeout: (...args) => clearTimeout(...args),
+  // main.ts 的终端条用了 window.setInterval 做 1s 计时；基准里不真的定时（避免挂住进程）。
+  setInterval: () => 0,
+  clearInterval: () => undefined,
 };
 const rafQueue = [];
 globalThis.document = document;
