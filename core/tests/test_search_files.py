@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from promptbook_copilot.tools import build_registry
@@ -71,3 +72,20 @@ async def test_search_files_tool_returns_json(tmp_path: Path) -> None:
     payload = json.loads(output)
     assert payload["ok"] is True
     assert payload["matches"][0]["path"] == "a.txt"
+
+
+def test_rg_subprocess_never_reads_stdin(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "a.txt").write_text("needle\n", encoding="utf-8")
+    calls: list[object] = []
+    real_run = subprocess.run
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get("stdin"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    index = SearchIndex(Workspace(str(tmp_path)))
+    index.refresh()
+    assert index.search_exact("needle")["ok"] is True
+    assert calls
+    assert all(value is subprocess.DEVNULL for value in calls)

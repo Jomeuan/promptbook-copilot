@@ -71,7 +71,14 @@ def _list_source_files(root: str) -> list[str]:
         command.extend(["-g", pattern])
     try:
         proc = subprocess.run(
-            command, cwd=root, capture_output=True, text=True, timeout=60, check=False
+            command,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            # 内核进程的 stdin 是管道：不给 path 时 rg 会去读 stdin，卡满 60s 超时。
+            stdin=subprocess.DEVNULL,
         )
         names = proc.stdout.splitlines() if proc.returncode in (0, 1) else []
     except (OSError, subprocess.TimeoutExpired):
@@ -388,7 +395,14 @@ class SearchIndex:
             command.append(normalized)
         try:
             proc = subprocess.run(
-                command, cwd=self.root, capture_output=True, text=True, timeout=30, check=False
+                command,
+                cwd=self.root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+                # 内核进程的 stdin 是管道：不给 path 时 rg 会去读 stdin，耗满 30s 报「rg 超时」。
+                stdin=subprocess.DEVNULL,
             )
         except FileNotFoundError:
             return {
