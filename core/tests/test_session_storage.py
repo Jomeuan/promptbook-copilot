@@ -92,3 +92,114 @@ def test_load_session_view_skips_giant_hook_call_and_request_records(tmp_path: P
         {"role": "user", "content": "做点事"},
         {"role": "assistant", "content": "答"},
     ]
+
+
+def _write_view_fixture(directory: Path, reasoning_text: str = "思" * 100) -> None:
+    _write_jsonl(
+        directory / "events.jsonl",
+        [
+            {"seq": 1, "ts": "t", "event": "turn.start", "runId": "r1", "turnId": "t1"},
+            {
+                "seq": 2,
+                "ts": "t",
+                "event": "llm.response",
+                "runId": "r1",
+                "reasoning": reasoning_text,
+            },
+            # 空转的 hook_result：decision=pass 且没有 token usage → 前端 applyEvent 什么都不做。
+            {"seq": 3, "ts": "t", "event": "hook_result", "runId": "r1", "decision": "pass", "meta": {}},
+            # 有提示决策的 → 必须保留。
+            {
+                "seq": 4,
+                "ts": "t",
+                "event": "hook_result",
+                "runId": "r1",
+                "decision": "feedback",
+                "summary": "请改",
+                "meta": {},
+            },
+            # 带 token usage 的 → 必须保留（前端要统计 hookCalls / hookUsage）。
+            {
+                "seq": 5,
+                "ts": "t",
+                "event": "hook_result",
+                "runId": "r1",
+                "decision": "pass",
+                "meta": {"usage": {"prompt": 10, "completion": 2}},
+            },
+            {"seq": 6, "ts": "t", "event": "run.status", "runId": "r1", "status": "ok"},
+        ],
+    )
+    _write_jsonl(
+        directory / "requests.jsonl",
+        [
+            {
+                "seq": 7,
+                "ts": "t",
+                "runId": "r1",
+                "phase": "plan",
+                "messages": [{"role": "user", "content": "做点事"}],
+            },
+            {"seq": 8, "ts": "t", "runId": "r1", "phase": "answer", "content": "答"},
+        ],
+    )
+    (directory / "meta.json").write_text(
+        json.dumps({"conversationId": "conv-1", "title": "标题", "turnCount": 1}),
+        encoding="utf-8",
+    )
+
+
+def test_load_session_view_drops_noop_hook_results_and_slims_reasoning(tmp_path: Path) -> None:
+    directory = tmp_path / "conv-1"
+    directory.mkdir()
+    _write_view_fixture(directory)
+
+    view = storage.load_session_view(str(directory), "conv-1")
+    events = view["turns"][0]["events"]
+
+    hooks = [event for event in events if event["kind"] == "hook_result"]
+    assert [event["decision"] for event in hooks] == ["feedback", "pass"]
+    assert hooks[1]["meta"]["usage"]["prompt"] == 10
+
+    reasoning = next(event for event in events if event["kind"] == "reasoning")
+    assert "text" not in reasoning
+    assert reasoning["chars"] == 100
+    locator = reasoning["locator"]
+    assert storage.load_session_reasoning(str(directory), "conv-1", locator) == "思" * 100
+    # 多个 locator 用逗号拼时按顺序拼接。
+    assert storage.load_session_reasoning(str(directory), "conv-1", f"{locator},{locator}") == "思" * 200
+    assert storage.load_session_reasoning(str(directory), "conv-1", "9:9") == ""
+    # 第一次加载会把完整视图落成缓存。
+    assert (directory / "view-cache.json").is_file()
+
+
+def test_load_session_view_cache_hit_and_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "conv-1"
+    directory.mkdir()
+    _write_view_fixture(directory)
+
+    calls: list[int] = []
+    real_compute = storage._compute_session_view
+
+    def counting_compute(*args, **kwargs):
+        calls.append(1)
+        return real_compute(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "_compute_session_view", counting_compute)
+
+    dir_mtime = directory.stat().st_mtime_ns
+    first = storage.load_session_view(str(directory), "conv-1")
+    assert len(calls) == 1
+    assert directory.stat().st_mtime_ns == dir_mtime  # 写缓存不改目录 mtime
+    second = storage.load_session_view(str(directory), "conv-1")
+    assert len(calls) == 1  # 命中缓存：不再重读 events.jsonl
+    assert second == first
+
+    # 往 events.jsonl 追加一条事件 → size/mtime 变了 → 缓存失效、重新计算。
+    appended = {"seq": 99, "ts": "t", "event": "notice", "runId": "r1", "text": "又来一条"}
+    with (directory / "events.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(appended) + "\n")
+    storage.load_session_view(str(directory), "conv-1")
+    assert len(calls) == 2

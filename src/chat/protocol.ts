@@ -73,6 +73,9 @@ export interface ChatEvent {
   runId: string;
   kind: string;
   text?: string;
+  /** 历史重放的 reasoning 事件不带正文：只给字数 + 懒加载定位（`turnIndex:eventIndex`）。 */
+  chars?: number;
+  locator?: string;
   name?: string;
   args?: Record<string, unknown>;
   ok?: boolean;
@@ -197,6 +200,7 @@ export type HostMessage =
   | { type: "event"; event: ChatEvent }
   | ({ type: "reset"; conversationId: string; title?: string } & UiState)
   | { type: "notice"; text: string; tone?: NoticeTone }
+  | { type: "reasoningText"; requestId: string; text: string }
   | { type: "terminalRun"; run: TerminalRunState | null }
   | { type: "sessions"; sessions: SessionSummary[]; activeConversationId: string }
   | {
@@ -218,6 +222,7 @@ export type WebviewMessage =
   | { type: "renameSession"; conversationId: string; title: string }
   | { type: "deleteSession"; conversationId: string }
   | { type: "contextSuggest"; requestId: string; query: string }
+  | { type: "reasoningLoad"; requestId: string; locator: string; conversationId?: string }
   | { type: "command"; name: string }
   | { type: "openExternal"; url: string }
   | { type: "changeDecision"; batchId: string; action: "keep" | "undo" }

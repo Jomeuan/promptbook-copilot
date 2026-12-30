@@ -280,6 +280,23 @@ export class ChatController implements vscode.Disposable {
     this.log.info(`已切换到会话：${target}`);
   }
 
+  /** Webview 展开某条思考卡片时，按 locator 回内核懒加载 reasoning 正文。 */
+  async loadReasoning(conversationId: string, locator: string): Promise<string> {
+    try {
+      const peer = await this.supervisor.ensure();
+      const result = await peer.request<{ ok: boolean; text?: string; reason?: string }>(
+        "session.reasoning",
+        { conversationId: conversationId || this.conversationId, locator },
+      );
+      return result.ok ? result.text ?? "" : "";
+    } catch (error) {
+      this.log.debug(
+        `加载思考过程失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+      return "";
+    }
+  }
+
   async renameSession(conversationId: string, title: string): Promise<void> {
     const target = conversationId.trim();
     const cleaned = title.trim();

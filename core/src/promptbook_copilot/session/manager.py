@@ -322,6 +322,12 @@ class SessionManager:
         """把会话日志还原成 Webview 可重放的 turns + history。"""
         return self._files.load(params.get("conversationId") or self._conversation_id)
 
+    def load_session_reasoning(self, params: dict[str, Any]) -> dict[str, Any]:
+        """按 load_session 返回的 locator 取回 reasoning 正文（展开思考卡片时懒加载）。"""
+        return self._files.load_reasoning(
+            params.get("conversationId") or self._conversation_id, params.get("locator")
+        )
+
     # ---------------------------------------------------------------- 运行
 
     def start(self, params: dict[str, Any]) -> dict[str, Any]:

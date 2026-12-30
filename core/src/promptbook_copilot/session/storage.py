@@ -251,8 +251,101 @@ def read_session_summary(directory: str) -> dict[str, Any]:
     }
 
 
-def load_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
-    """把会话日志还原成 Webview 可重放的 turns + history。"""
+# ---- 视图缓存 ----
+# 每次切会话都要把 events.jsonl（大者 300MB+）顺序读一遍。同一份日志会被反复加载，
+# 所以按 events / requests / meta 的 size+mtime 判定失效，命中只读 ~1MB 的缓存。
+# 缓存存「完整视图」（含 reasoning 正文），对外返回前再瘦身。
+_VIEW_CACHE_VERSION = 1
+_VIEW_CACHE_FILE = "view-cache.json"
+# hook_result 只有这几种 decision，或带 token usage 时前端才消费；其余是空转事件。
+_HOOK_DECISION_VISIBLE = frozenset({"feedback", "block", "warn"})
+
+
+def _file_signature(path: str) -> list[int] | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return [stat.st_size, stat.st_mtime_ns]
+
+
+def _view_cache_signature(directory: str) -> dict[str, Any]:
+    return {
+        "events": _file_signature(os.path.join(directory, "events.jsonl")),
+        "requests": _file_signature(os.path.join(directory, "requests.jsonl")),
+        "meta": _file_signature(os.path.join(directory, "meta.json")),
+    }
+
+
+def _read_view_cache(directory: str, signature: dict[str, Any]) -> dict[str, Any] | None:
+    path = os.path.join(directory, _VIEW_CACHE_FILE)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            cached = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(cached, dict):
+        return None
+    if cached.get("version") != _VIEW_CACHE_VERSION:
+        return None
+    if cached.get("signature") != signature:
+        return None
+    view = cached.get("view")
+    return view if isinstance(view, dict) else None
+
+
+def _write_view_cache(directory: str, signature: dict[str, Any], view: dict[str, Any]) -> None:
+    path = os.path.join(directory, _VIEW_CACHE_FILE)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        dir_stat = os.stat(directory)
+    except OSError:
+        dir_stat = None
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(
+                {"version": _VIEW_CACHE_VERSION, "signature": signature, "view": view},
+                handle,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    if dir_stat is not None:
+        # 写缓存不能改目录 mtime：latest_session() 按目录 mtime 挑“最新会话”。
+        try:
+            os.utime(directory, ns=(dir_stat.st_atime_ns, dir_stat.st_mtime_ns))
+        except OSError:
+            pass
+
+
+def _hook_result_is_visible(event: dict[str, Any]) -> bool:
+    """这条 hook_result 前端会不会消费：decision 有提示，或 meta.usage 带 token 数。
+
+    其余（绝大多数是 decision=pass、meta 空）在 applyEvent 里什么都不做 ——
+    上一版把它们原样塞进 init 消息，白白占了 335KB（24%）。
+    """
+    if str(event.get("decision") or "") in _HOOK_DECISION_VISIBLE:
+        return True
+    meta = event.get("meta")
+    usage = meta.get("usage") if isinstance(meta, dict) else None
+    if not isinstance(usage, dict):
+        return False
+    for key in ("prompt", "completion", "total"):
+        try:
+            if float(usage.get(key) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _compute_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
+    """把会话日志还原成「完整」视图（含 reasoning 正文，供缓存与懒加载）。"""
     visible_kinds = {
         "started",
         "tool_call",
@@ -350,6 +443,8 @@ def load_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
                     continue
                 if kind not in visible_kinds:
                     continue
+                if kind == "hook_result" and not _hook_result_is_visible(event):
+                    continue
                 payload = {
                     key: value
                     for key, value in event.items()
@@ -398,6 +493,74 @@ def load_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
         "history": history[-40:],
         "turnCount": summary["turnCount"],
     }
+
+
+def _load_full_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
+    signature = _view_cache_signature(directory)
+    cached = _read_view_cache(directory, signature)
+    if cached is not None:
+        return cached
+    view = _compute_session_view(directory, conversation_id)
+    _write_view_cache(directory, signature, view)
+    return view
+
+
+def _slim_session_view(view: dict[str, Any]) -> dict[str, Any]:
+    """发给 Webview 前瘦身：reasoning 只留字数 + locator，正文按需懒加载。"""
+    turns: list[dict[str, Any]] = []
+    for turn_index, turn in enumerate(view.get("turns") or []):
+        if not isinstance(turn, dict):
+            continue
+        events: list[dict[str, Any]] = []
+        for event_index, event in enumerate(turn.get("events") or []):
+            if isinstance(event, dict) and event.get("kind") == "reasoning":
+                text = event.get("text")
+                slim = {key: value for key, value in event.items() if key != "text"}
+                slim["chars"] = len(text) if isinstance(text, str) else 0
+                slim["locator"] = f"{turn_index}:{event_index}"
+                events.append(slim)
+            else:
+                events.append(event)
+        turns.append({**turn, "events": events})
+    return {**view, "turns": turns}
+
+
+def load_session_view(directory: str, conversation_id: str) -> dict[str, Any]:
+    """把会话日志还原成 Webview 可重放的 turns + history（瘦身后的线上格式）。
+
+    - 丢掉前端不消费的 hook_result（decision 不在 feedback/block/warn 且 meta.usage 无 token 数）；
+    - reasoning 只带 chars + locator，正文在用户展开卡片时用 load_session_reasoning 取。
+    """
+    return _slim_session_view(_load_full_session_view(directory, conversation_id))
+
+
+def load_session_reasoning(directory: str, conversation_id: str, locator: str) -> str:
+    """按 slim 视图里的 locator（`turnIndex:eventIndex`，可用逗号拼多个）取回 reasoning 正文。"""
+    view = _load_full_session_view(directory, conversation_id)
+    turns = view.get("turns") if isinstance(view, dict) else None
+    if not isinstance(turns, list):
+        return ""
+    parts: list[str] = []
+    for raw in str(locator or "").split(","):
+        pieces = raw.strip().split(":")
+        if len(pieces) != 2:
+            continue
+        try:
+            turn_index, event_index = int(pieces[0]), int(pieces[1])
+        except ValueError:
+            continue
+        if not 0 <= turn_index < len(turns):
+            continue
+        turn = turns[turn_index]
+        events = turn.get("events") if isinstance(turn, dict) else None
+        if not isinstance(events, list) or not 0 <= event_index < len(events):
+            continue
+        event = events[event_index]
+        if isinstance(event, dict) and event.get("kind") == "reasoning":
+            text = event.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+    return "".join(parts)
 
 
 def build_resume_context(directory: str) -> dict[str, Any]:
@@ -475,6 +638,7 @@ __all__ = [
     "derive_title",
     "flatten_error",
     "latest_session",
+    "load_session_reasoning",
     "load_session_view",
     "now",
     "read_json",

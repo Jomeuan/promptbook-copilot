@@ -207,5 +207,18 @@ class SessionFiles:
             "turnCount": view["turnCount"],
         }
 
+    def load_reasoning(self, conversation_id: Any, locator: Any) -> dict[str, Any]:
+        """按 load_session_view 给的 locator 取回 reasoning 正文（展开思考卡片时懒加载）。"""
+        target = storage.safe_conversation_id(conversation_id)
+        if not self.root:
+            return {"ok": False, "reason": "会话日志未开启", "text": ""}
+        if not target:
+            return {"ok": False, "reason": "缺少或非法的 conversationId", "text": ""}
+        directory = os.path.join(self.root, target)
+        if not os.path.isdir(directory):
+            return {"ok": False, "reason": "会话不存在", "text": ""}
+        text = storage.load_session_reasoning(directory, target, str(locator or ""))
+        return {"ok": True, "text": text}
+
 
 __all__ = ["SessionFiles"]

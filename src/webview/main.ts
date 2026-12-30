@@ -135,6 +135,11 @@ interface StepItem {
   body?: HTMLElement;
   /** reasoning 卡片标题节点（字数随流式碎片累加时同步刷新）。 */
   title?: HTMLElement;
+  /** 历史重放的 reasoning 只带字数时用它显示标题（正文展开后才知道）。 */
+  chars?: number;
+  /** 懒加载定位：`turnIndex:eventIndex`（多个用逗号拼）。 */
+  locator?: string;
+  loading?: boolean;
 }
 
 /**
@@ -467,23 +472,60 @@ function appendDelta(target: TurnState, text: string): void {
 
 // ---------------------------------------------------------------- 步骤折叠组
 
-function reasoningTitle(text: string): string {
-  return text ? `思考过程 · ${text.length} 字` : "思考过程";
+/** 展开思考卡片时按 locator 懒加载正文：requestId → 待回填的节点。 */
+const reasoningWaiters = new Map<
+  string,
+  { item: StepItem; body: HTMLElement; title: HTMLElement }
+>();
+let reasoningRequestSeq = 0;
+
+function reasoningTitle(text: string, chars?: number): string {
+  const count = chars ?? text.length;
+  return count ? `思考过程 · ${count} 字` : "思考过程";
 }
 
-function buildReasoningCard(text: string): {
+function buildReasoningCard(
+  text: string,
+  chars?: number,
+): {
   el: HTMLDetailsElement;
   body: HTMLElement;
   title: HTMLElement;
 } {
   const details = el("details", "card reasoning");
   const summary = el("summary", "card-summary");
-  const title = el("span", "reasoning-title", reasoningTitle(text));
+  const title = el("span", "reasoning-title", reasoningTitle(text, chars));
   summary.append(el("span", "card-icon", "💭"), title);
   const body = el("div", "reasoning-body");
   body.textContent = text;
   details.append(summary, body);
   return { el: details, body, title };
+}
+
+/** 用户展开一条只有字数的思考卡片时，回宿主拉正文（结果走 reasoningText 消息）。 */
+function requestReasoningText(item: StepItem, body: HTMLElement, title: HTMLElement): void {
+  if (item.text || item.loading || !item.locator) return;
+  item.loading = true;
+  const requestId = `reasoning-${++reasoningRequestSeq}`;
+  reasoningWaiters.set(requestId, { item, body, title });
+  body.textContent = "加载中…";
+  post({
+    type: "reasoningLoad",
+    requestId,
+    locator: item.locator,
+    conversationId: activeSessionId,
+  });
+}
+
+function applyReasoningText(requestId: string, text: string): void {
+  const waiter = reasoningWaiters.get(requestId);
+  if (!waiter) return;
+  reasoningWaiters.delete(requestId);
+  waiter.item.loading = false;
+  waiter.item.text = text;
+  waiter.item.chars = text.length;
+  waiter.body.textContent = text || "（思考过程已不可用）";
+  waiter.title.textContent = reasoningTitle(text);
 }
 
 /** 步骤组里的一段模型旁白（content 与 tool_calls 同现时从正文收进来的那句）。 */
@@ -555,9 +597,14 @@ function renderStepItem(group: StepGroup, item: StepItem): void {
   item.rendered = true;
   switch (item.kind) {
     case "reasoning": {
-      const card = buildReasoningCard(item.text ?? "");
+      const card = buildReasoningCard(item.text ?? "", item.chars);
       item.body = card.body;
       item.title = card.title;
+      if (item.locator && !item.text) {
+        card.el.addEventListener("toggle", () => {
+          if (card.el.open) requestReasoningText(item, card.body, card.title);
+        });
+      }
       group.body.append(card.el);
       break;
     }
@@ -594,9 +641,16 @@ function recordStep(target: TurnState, item: Omit<StepItem, "rendered">): void {
   const last = group.items[group.items.length - 1];
   if (item.kind === "reasoning" && last?.kind === "reasoning") {
     // 流式 reasoning 是碎片：并到上一张思考卡片里，不产生 N 条。
+    const before = last.chars ?? (last.text ?? "").length;
+    const added = item.chars ?? (item.text ?? "").length;
+    const lazy = last.chars !== undefined || item.chars !== undefined;
     last.text = `${last.text ?? ""}${item.text ?? ""}`;
+    if (lazy) last.chars = before + added;
+    if (item.locator) {
+      last.locator = last.locator ? `${last.locator},${item.locator}` : item.locator;
+    }
     if (last.body) last.body.textContent = last.text;
-    if (last.title) last.title.textContent = reasoningTitle(last.text);
+    if (last.title) last.title.textContent = reasoningTitle(last.text, last.chars);
   } else {
     group.items.push({ ...item, rendered: false });
   }
@@ -1013,7 +1067,12 @@ function applyEvent(event: ChatEvent): void {
       break;
     }
     case "reasoning": {
-      recordStep(target, { kind: "reasoning", text: event.text ?? "" });
+      recordStep(target, {
+        kind: "reasoning",
+        text: event.text ?? "",
+        chars: event.chars,
+        locator: event.locator,
+      });
       setStatus("思考中…");
       break;
     }
@@ -1389,6 +1448,7 @@ function applyInit(message: Extract<HostMessage, { type: "init" }>): void {
   messagesEl.innerHTML = "";
   turn = undefined;
   changeCards.clear();
+  reasoningWaiters.clear();
   refreshChangesBar();
   updateUiState(message);
   setTerminalRun(message.terminalRun ?? null);
@@ -1412,6 +1472,7 @@ function applyInit(message: Extract<HostMessage, { type: "init" }>): void {
 function applyReset(message: Extract<HostMessage, { type: "reset" }>): void {
   turn = undefined;
   changeCards.clear();
+  reasoningWaiters.clear();
   refreshChangesBar();
   setRunning(false);
   setStatus(null);
@@ -1456,6 +1517,9 @@ window.addEventListener("message", (event: MessageEvent) => {
       break;
     case "notice":
       appendNotice(message.text, message.tone ?? "info");
+      break;
+    case "reasoningText":
+      applyReasoningText(message.requestId, message.text);
       break;
     case "terminalRun":
       setTerminalRun(message.run);

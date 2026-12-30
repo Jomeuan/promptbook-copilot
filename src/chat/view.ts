@@ -110,6 +110,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: "contextSuggestions", requestId, query, items });
         break;
       }
+      case "reasoningLoad": {
+        const requestId = String(message.requestId ?? "");
+        const text = await this.controller.loadReasoning(
+          String(message.conversationId ?? ""),
+          String(message.locator ?? ""),
+        );
+        this.post({ type: "reasoningText", requestId, text });
+        break;
+      }
       case "command": {
         const name = String(message.name ?? "");
         if (!ALLOWED_COMMANDS.has(name)) {

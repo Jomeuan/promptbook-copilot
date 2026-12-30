@@ -99,6 +99,10 @@ def _build_peer(config: Config) -> RpcPeer:
     def _session_load(params: dict) -> dict:
         return sessions.load_session(params)
 
+    @peer.method("session.reasoning")
+    def _session_reasoning(params: dict) -> dict:
+        return sessions.load_session_reasoning(params)
+
     @peer.method("chat.start")
     def _chat_start(params: dict) -> dict:
         return sessions.start(params)
