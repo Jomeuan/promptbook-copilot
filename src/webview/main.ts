@@ -133,6 +133,8 @@ interface StepItem {
   rendered: boolean;
   /** reasoning 卡片正文节点（展开后追加文本时原地更新）。 */
   body?: HTMLElement;
+  /** reasoning 卡片标题节点（字数随流式碎片累加时同步刷新）。 */
+  title?: HTMLElement;
 }
 
 /**
@@ -465,15 +467,23 @@ function appendDelta(target: TurnState, text: string): void {
 
 // ---------------------------------------------------------------- 步骤折叠组
 
-function buildReasoningCard(text: string): { el: HTMLDetailsElement; body: HTMLElement } {
+function reasoningTitle(text: string): string {
+  return text ? `思考过程 · ${text.length} 字` : "思考过程";
+}
+
+function buildReasoningCard(text: string): {
+  el: HTMLDetailsElement;
+  body: HTMLElement;
+  title: HTMLElement;
+} {
   const details = el("details", "card reasoning");
   const summary = el("summary", "card-summary");
-  const title = el("span", "reasoning-title", text ? `思考过程 · ${text.length} 字` : "思考过程");
+  const title = el("span", "reasoning-title", reasoningTitle(text));
   summary.append(el("span", "card-icon", "💭"), title);
   const body = el("div", "reasoning-body");
   body.textContent = text;
   details.append(summary, body);
-  return { el: details, body };
+  return { el: details, body, title };
 }
 
 /** 步骤组里的一段模型旁白（content 与 tool_calls 同现时从正文收进来的那句）。 */
@@ -547,6 +557,7 @@ function renderStepItem(group: StepGroup, item: StepItem): void {
     case "reasoning": {
       const card = buildReasoningCard(item.text ?? "");
       item.body = card.body;
+      item.title = card.title;
       group.body.append(card.el);
       break;
     }
@@ -585,6 +596,7 @@ function recordStep(target: TurnState, item: Omit<StepItem, "rendered">): void {
     // 流式 reasoning 是碎片：并到上一张思考卡片里，不产生 N 条。
     last.text = `${last.text ?? ""}${item.text ?? ""}`;
     if (last.body) last.body.textContent = last.text;
+    if (last.title) last.title.textContent = reasoningTitle(last.text);
   } else {
     group.items.push({ ...item, rendered: false });
   }
